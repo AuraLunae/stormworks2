@@ -79,11 +79,22 @@ function onTick()
 			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
 			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
 			-- past 2000 m.
+			-- Trial4 barrel split (trial4-analysis.md): the gun's two barrels
+			-- launch along slightly different lines -- barrel B flies
+			-- ~+0.07 deg higher and ~+0.06 deg righter than barrel A
+			-- (B-A at the target plane: elevation 0.18+1.09 m/km, azimuth
+			-- 0.84+0.51 m/km; every shell fits exact ballistics, so this is
+			-- barrel mounting, not dispersion). At the autoloader's 7.9 s
+			-- cadence shots 3,5 (counter from first) are B, the rest A, but
+			-- the FCS gets no fire signal and the pattern depends on cadence,
+			-- so aim between the two lines: half the B-A offset in both
+			-- axes (halves the worst-case error whichever barrel fires).
 			local dd=dist2(posX,posZ)
-			local dl=AT(0.8,dd) local cd,sd=C(dl),S(dl)
+			local rk=m.min(dd/1000,3.5)
+			local dl=AT(0.8+0.5*(0.84+0.51*rk),dd) local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
-			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))
+			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))-0.5*(0.18+1.09*rk)
 
 			rot = AT(-px2,pz2)/pi2
 
