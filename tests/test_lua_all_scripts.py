@@ -277,9 +277,9 @@ class TestFcsSweep(unittest.TestCase):
         self.assertTrue(finite(out[7]) and finite(out[8]))
         out, _ = tick(rt2, {1: 100, 2: 1000, 3: -28, 18: 0.25, 20: 5, 21: 0})
         # Trial4: the author's full wind term over-aimed by ~5x the real
-        # shell drift, so script2 now applies 0.15 of it (see
-        # TestTrial4Fixes) -> 0.15*5*cos(0) = 0.75.
-        self.assertAlmostEqual(out[8], 0.75, delta=1e-6)
+        # shell drift, so script2 now applies 0.19 of it (see
+        # TestTrial4Fixes) -> 0.19*5*cos(0) = 0.95.
+        self.assertAlmostEqual(out[8], 0.95, delta=1e-6)
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
@@ -423,7 +423,7 @@ class TestTrial4Fixes(unittest.TestCase):
     trial4-analysis.md): turn prediction confirmed on the real server.
     Remaining systematics measured from the records: (a) the author's
     wind term aimed a median +19 m off at 16 m/s vs +0.8 m with it off,
-    while measured shell drift is only ~2.3 m/1000 m -> apply 0.15 of
+    while measured shell drift is only ~2.3 m/1000 m -> apply 0.19 of
     the term, clamped; (b) aim sat a constant ~+0.8 m to the gunner's
     right of centre at all ranges (shells follow the barrel to ~0.1 m);
     (c) aim ~1.0-1.4 m above centre with shells a further +0.6 m high
@@ -482,10 +482,10 @@ class TestTrial4Fixes(unittest.TestCase):
     def test_wind_scaled_and_clamped(self):
         base = {1: 0, 2: 1000, 3: -28, 13: 0, 16: 0, 17: 0, 18: 0.25, 21: 0.25}
         out = self.s2({**base, 20: 16})     # windSpeed 16, full ahead component
-        self.assertAlmostEqual(out[7], 0.15 * 16, delta=1e-6)
+        self.assertAlmostEqual(out[7], 0.19 * 16, delta=1e-6)
         self.assertAlmostEqual(out[8], 0.0, delta=1e-6)
         out = self.s2({**base, 20: 100})    # clamped to 30 m/s before scaling
-        self.assertAlmostEqual(out[7], 0.15 * 30, delta=1e-6)
+        self.assertAlmostEqual(out[7], 0.19 * 30, delta=1e-6)
 
     def test_height_output_smoothing(self):
         rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
@@ -519,10 +519,12 @@ class TestTrial6Fixes(unittest.TestCase):
     offset from the barrel direction depends on how many rounds the gun
     has fired since it spawned (measured on 167 deviation-check shots
     plus trial 4's 381; residuals after the per-round table are
-    sigma ~0.003-0.005 deg). script1 counts rounds from the fire pulse
-    on IB(1) (the repurposed high-trajectory input) and aims off each
-    round's measured offset; past round 19 it uses the rounds 11-19
-    mean. Unwired, every round gets round 1's correction."""
+    sigma ~0.003-0.005 deg). script1 counts rounds from the falling
+    edges of the gun's Loaded output on IB(1) (the repurposed
+    high-trajectory input; the autoloader's FIRE is only a command and
+    is never counted) and aims off each round's measured offset; past
+    round 19 it uses the rounds 11-19 mean. Unwired, every round gets
+    round 1's correction."""
 
     EL = [-0.0219, -0.0118, 0.0570, 0.0033, 0.0570, -0.0120, -0.0011, 0.0542, 0.0200, 0.0023,
           0.0615, 0.0064, 0.0598, 0.0306, 0.0379, 0.0670, 0.0542, 0.0604, -0.0101]
@@ -532,14 +534,15 @@ class TestTrial6Fixes(unittest.TestCase):
     def rt(self):
         return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
 
-    def aim(self, rt, fire=False, hold=0, dd=2000.0):
+    def aim(self, rt, loaded=False, hold=0, dd=2000.0):
         out = {}
         for _ in range(hold):
             out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True})
-        out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True} if fire else {})
+        out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True} if loaded else {})
         return out
 
     def pulse(self, rt):
+        # one shot: Loaded high (round chambered), then the fall = fired
         tick(rt, {1: 0, 2: -28, 3: 2000}, {1: True})
         tick(rt, {1: 0, 2: -28, 3: 2000}, {})
 
@@ -565,12 +568,16 @@ class TestTrial6Fixes(unittest.TestCase):
         self.pulse(rt); self.expect(rt, 4)
         self.pulse(rt); self.expect(rt, 5)
 
-    def test_level_signal_recounts(self):
-        # FIRE held high (level, not pulse): edge counts round 1, then the
-        # 400-tick re-count (6.7 s) counts round 2 while still high
+    def test_held_loaded_never_recounts(self):
+        # Loaded held high (round chambered, trigger held): no falling
+        # edge, so the count must not advance however long it stays high
+        # -- a timed re-count would drift ahead of the 7.917 s cycle.
+        # The eventual fall counts exactly one round.
         rt = self.rt()
-        out = self.aim(rt, hold=450)
-        self.assertAlmostEqual(out[26], math.atan2(0.8, 2000) + math.radians(self.AZ[2]), delta=2e-4)
+        out = self.aim(rt, loaded=True, hold=500)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 2000) + math.radians(self.AZ[0]), delta=2e-4)
+        self.pulse(rt)
+        self.expect(rt, 2)
 
     def test_beyond_table_uses_late_mean(self):
         rt = self.rt()

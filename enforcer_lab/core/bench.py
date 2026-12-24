@@ -36,12 +36,14 @@ def prepare(source, folder, trigger="direct", barge=False):
     for i, n in enumerate(names):
         b = Part("button_toggle", (-24, 3, 120 + i), IDENTITY, attrs=dict(custom_name=n)); add(b); _link(L, 0, b.node("Toggled")[0], m.world(m.nodes[n][0]))
     for p in feeds: _link(L, 5, m.world(m.nodes["Panel"][0]), p)
-    if traj: L.remove(traj[0])  # the high-trajectory wire gives its pin to the fire pulse
+    if traj: L.remove(traj[0])  # the high-trajectory wire gives its pin to the gun's Loaded output (fix6)
     if trigger == "direct":
         if not fire: raise SystemExit("the wire FIRE -> Fire was not found")
         L.remove(fire[0]); b = Part("button_toggle", (-24, 3, 130), IDENTITY, attrs=dict(custom_name="Direct fire")); add(b); _link(L, 0, b.node("Toggled")[0], fire[1])
-        if traj: _link(L, 0, b.node("Toggled")[0], traj[1])  # same button pulses the FCS shot counter
-    elif traj and autofire: _link(L, 0, autofire, traj[1])  # author's way: tap the autoloader's FIRE output
+    try:  # Loaded falls when a round actually leaves -- the only honest shot signal
+        gun = next(it for it in ship.items if "Loaded" in it.nodes and "Fire" in it.nodes)
+        if traj: _link(L, 0, gun.p.world(gun.nodes["Loaded"][0]), traj[1])
+    except Exception: pass  # no Loaded pin found: the FCS shot counter stays at round 1
     add(Part("no_sleep", (-26, 0, 126), IDENTITY))
     for c in C:
         if c.get("d") == "seat_compact": c.find("o").set("custom_name", "Gunner")

@@ -273,10 +273,10 @@ local sw=S(tTilt*pi2)
 if abs(sw)>0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
 -- Trial4 (16 m/s sea): full correction aimed a median +19 m off target vs
--- +0.8 m with it off; measured shell drift is only ~2.3 m per 1000 m, so
--- apply 0.15 of the author's wind term (the -bSpeed part stays full).
-ON(7,0.15*windSpeed*S(windDir*pi2)-bSpeed.x)
-ON(8,0.15*windSpeed*C(windDir*pi2)-bSpeed.z)
+-- +0.8 m with it off; the measured ratio (shell drift / author term) is
+-- 0.18-0.22, so apply 0.19 of it (the -bSpeed part stays full).
+ON(7,0.19*windSpeed*S(windDir*pi2)-bSpeed.x)
+ON(8,0.19*windSpeed*C(windDir*pi2)-bSpeed.z)
 end
 
 ON(1,targetPos.x)

@@ -33,14 +33,18 @@ error=0.05
 -- travel ahead of the boat, so the loop lag is about 0.2-0.3 s in total.
 LEAD_MARGIN=0.3
 
--- Rounds fired since the gun spawned, counted from the fire pulse on
--- IB(1). That input used to be "using high trajectory", which the solver
--- never used (only the dead iterate() below reads it), so the wire from
--- the autoloader's FIRE output now goes there instead; see
--- trial4-analysis.md. Rising edges count rounds; a signal held high is
--- re-counted every 400 ticks (~6.7 s, just under the autoloader's ~7.9 s
--- cycle) in case FIRE is a level rather than a pulse. The counter resets
--- with the micro at spawn/load, like the gun's own round numbering.
+-- Rounds fired since the gun spawned, counted on IB(1). That input used
+-- to be "using high trajectory", which the solver never used (only the
+-- dead iterate() below reads it), so the gun's Loaded output is wired
+-- there instead. Loaded falls when a round actually leaves; the
+-- autoloader's FIRE output is only a fire command and can be asserted
+-- while the gun is unloaded (or never, on the bench's direct trigger),
+-- so it must not be counted. No timed re-count either: the cycle is
+-- 7.917 s, and any fixed timer drifts off the true count within a few
+-- rounds -- and a wrong count aims worse than no correction at all.
+-- The counter resets with the micro at spawn/load; whether the gun's
+-- own numbering also resets on save/load and ammo reload is unmeasured
+-- (see trial4-analysis.md).
 -- shotEl/shotAz: measured launch-line offsets from the barrel direction
 -- (degrees; elevation +up, azimuth + toward +x at zero gun azimuth),
 -- by round number since spawn (167 shots from the deviation-check
@@ -49,7 +53,6 @@ shotEl={-0.0219,-0.0118,0.0570,0.0033,0.0570,-0.0120,-0.0011,0.0542,0.0200,0.002
 shotAz={0.0304,-0.0004,-0.0334,0.0341,-0.0435,-0.0344,-0.0088,-0.0079,-0.0093,-0.0029,-0.0330,0.0176,0.0335,-0.0106,0.0400,-0.0029,0.0424,-0.0246,0.0287}
 shotCount=0
 shotPrev=false
-shotHi=0
 d2r=pi/180
 
 calType=PN('calc mode')
@@ -79,11 +82,9 @@ function onTick()
     speedY = IN(5)
     speedZ = (IN(6) + IN(8) * 0.5)
 
-	local fire=IB(1)
-	if fire and not shotPrev then shotCount=shotCount+1 shotHi=0
-	elseif fire then shotHi=shotHi+1 if shotHi>=400 then shotCount=shotCount+1 shotHi=0 end
-	else shotHi=0 end
-	shotPrev=fire
+	local loaded=IB(1)
+	if shotPrev and not loaded then shotCount=shotCount+1 end
+	shotPrev=loaded
 	tType=false
 
     if calType == 2 then
@@ -108,7 +109,7 @@ function onTick()
 			-- launch-line offset (past round 19, unmeasured, use the
 			-- rounds 11-19 mean). Unwired, every round gets round 1's
 			-- correction -- right for the first shot, wrong for rounds
-			-- 3 and 5, so the FIRE wire matters.
+			-- 3 and 5, so the Loaded wire matters.
 			local dd=dist2(posX,posZ)
 			local idx=shotCount+1 if idx>20 then idx=20 end
 			local dl=AT(0.8,dd)+(shotAz[idx] or 0.0101)*d2r local cd,sd=C(dl),S(dl)
