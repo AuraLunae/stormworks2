@@ -18,10 +18,11 @@ ROOT = Path(__file__).resolve().parent; ORIGINAL, WORKFILE, CIRCUITS = ROOT / "g
 sys.stdout.reconfigure(encoding="utf-8"); TICK = 6
 TRIAL = """
 H,DS,LK=0,0,-99 BOAT=@BOAT@ MOVE="@MOVE@" SEC=@SEC@
-function onVehicleDamaged(v,d,x,y,z) if v==box and d>0 then H=H+1 DS=DS+d say("HIT",K or 0,d,x,y,z) elseif v==gun and d>0 then say("SELF",K or 0,d) end end
+function onVehicleDamaged(v,d,x,y,z) if v==box and d>0 then H=H+1 DS=DS+d if (K or 0)-(HK or -99)>30 then HK=K HN=0 end HN=HN+1 if HN<=25 then say("HIT",K or 0,d,x,y,z) end elseif v==gun and d>0 then say("SELF",K or 0,d) end end
 function onVehicleDespawn(v) if v==box and not gone then gone=true say("GONE",K or 0) end end          -- a small boat can go to pieces at one hit
+function pos_tilt(v) local m,ok=server.getVehiclePos(v,0,0,0) if ok then return {math.deg(math.asin(math.max(-1,math.min(1,m[2])))),math.deg(math.asin(math.max(-1,math.min(1,m[10])))),m[14]} end end
 function step(k)
- if k==0 then server.setWeather(0,0,@SEA@) gun=spawn("gun",matrix.translation(-9000,25,-30000)) end
+ if k==0 then server.setWeather(0,0,@SEA@) gun=spawn("gun",matrix.translation(-9000,@GUNY@,-30000)) end
  if not box then if k%30==0 and ready(gun) or k>1500 then say("LOADED",k,ready(gun) and 1 or 0) box=spawn("target",matrix.multiply(matrix.translation(-9000+@SIDE@,BOAT and 2 or 3,-30000+@AHEAD@),matrix.rotationY(@TURN@))) K0=k end return end
  k=k-K0 K=k
  -- the boat: full ahead by its own captain's seat, tanks kept full
@@ -30,8 +31,8 @@ function step(k)
  local function press(at,n) if k==at then server.pressVehicleButton(gun,n) end if k==at+20 then local b=server.getVehicleButton(gun,n) say("SWITCH",k,n,b and b.on) end end
  press(200,"Monitor") press(210,"Turret") press(300,"Radar targeting") press(360,"Master arm") @FIRE@
  if k>300 then server.setVehicleSeat(gun,"Gunner",0,0,0,0,false,false,false,false,false,k>900,false) end
- local wp=server.getVehicleWeapon(gun,0,17,130) local ammo=wp and wp.ammo or -1 if (LA or 0)>0 and ammo==0 then say("SHOT",k) end LA=ammo
- if k%@TICK@==0 then local p=server.getVehiclePos(box,0,0,0) local a=server.getVehiclePos(gun,0,17,130) local z=server.getVehiclePos(gun,0,17,152) say("S",k,H,DS,p[13]+9000,p[14],p[15]+30000,a[13]+9000,a[14],a[15]+30000,z[13]+9000,z[14],z[15]+30000,ammo) end
+ local wp=server.getVehicleWeapon(gun,0,17,130) local ammo=wp and wp.ammo or -1 if (LA or 0)>0 and ammo==0 then table.insert(Q,1,"SHOT;"..k..".000") end LA=ammo
+ if k%@TICK@==0 then local p=server.getVehiclePos(box,0,0,0) local a=server.getVehiclePos(gun,0,17,130) local z=server.getVehiclePos(gun,0,17,152) say("S",k,H,DS,p[13]+9000,p[14],p[15]+30000,a[13]+9000,a[14],a[15]+30000,z[13]+9000,z[14],z[15]+30000,ammo) local h=pos_tilt(gun) if h then say('T',k,h[1],h[2],h[3]) end end
  if k>SEC*60 then say("done") end end"""
 
 
@@ -63,14 +64,15 @@ def count(track, shots, hits, gone=None):
 
 
 def shoot(case, slot, gun, a, out):
-    from core import sim, bench
+    from core import sim, bench, shells
     name, boat = case["name"], case["boat"]; sec = float(case["seconds"])
     target = bench.box() if boat == "box" else (sim.game_dir() / f"rom/data/missions/default_ai/vehicle_{boat}.xml").read_text(encoding="utf-8", errors="replace")
     lua = TRIAL
     fire = 'press(500,"Single") press(560,"Single") press(900,"Direct fire")' if a.trigger == "direct" else 'press(500,"Single") press(900,"Auto")'
-    for k, v in dict(BOAT="false" if boat == "box" else "true", MOVE=case["move"], SEC=sec, SIDE=case["side_m"], AHEAD=case["ahead_m"], TURN=math.radians(float(case["heading_deg"])), SEA=a.sea, FIRE=fire, TICK=TICK).items(): lua = lua.replace(f"@{k}@", str(v))
-    sim.prepare(name, slot, {"gun": gun, "target": target}, lua, vehicle_damage="true", physics_timestep=a.physics); began = time.time()
-    rows = sim.run(name, slot, sec * 5 + 150); num = lambda r: [float(x) for x in r[1:]]
+    for k, v in dict(BOAT="false" if boat == "box" else "true", MOVE=case["move"], SEC=sec, SIDE=case["side_m"], AHEAD=case["ahead_m"], TURN=math.radians(float(case["heading_deg"])), SEA=a.sea, FIRE=fire, TICK=TICK, GUNY=4 if a.barge else 25).items(): lua = lua.replace(f"@{k}@", str(v))
+    home = sim.prepare(name, slot, {"gun": gun, "target": target}, lua, vehicle_damage="true", physics_timestep=a.physics); began = time.time()
+    eye = shells.Recorder(home, math.hypot(float(case['ahead_m']), float(case['side_m'])) + 900); eye.start()
+    rows = sim.run(name, slot, sec * 5 + 150); flights = eye.finish(); num = lambda r: [float(x) for x in r[1:]]
     S = [num(r) for r in rows if r[0] == "S"]; shots = [float(r[1]) / 60 for r in rows if r[0] == "SHOT"]; hits = [num(r) for r in rows if r[0] == "HIT"]; track = []
     gone = next((float(r[1]) / 60 for r in rows if r[0] == "GONE"), None)  # small boat broke up and despawned
     if gone: shots = [x for x in shots if x < gone]   # shots after that are at nothing (count() also gets `gone` for the hit)
@@ -80,13 +82,16 @@ def shoot(case, slot, gun, a, out):
     if gone: track = [r for r in track if r[0] <= gone]  # positions after despawn are meaningless
     table(out / f"{name}_track.csv", ["秒", "標的X", "標的Y", "標的Z", "距離m", "標的の方位(度)", "砲の方位(度)", "砲の上下角(度)", "砲の根元X", "砲の根元Y", "砲の根元Z", "砲口X", "砲口Y", "砲口Z", "装填(1=済)", "損傷の回数", "損傷の累計"], track)
     ev = [[round(float(r[1]) / 60, 3), {"GONE": "標的が壊れて消えた", "SHOT": "発射", "HIT": "損傷", "SWITCH": "スイッチ", "LOADED": "砲の読込み", "SELF": "砲の損傷"}.get(r[0], r[0])] + r[2:] for r in rows if r[0] in ("GONE", "SHOT", "HIT", "SWITCH", "LOADED", "SELF")]
+    if a.barge: table(out / f"{name}_roll.csv", ["秒", "横揺れ(度)", "縦揺れ(度)", "砲の台の高さ"], [[round(float(q[1]) / 60, 2)] + [round(float(x), 3) for x in q[2:5]] for q in rows if q[0] == "T"])
     table(out / f"{name}_events.csv", ["秒", "出来事", "値1", "値2", "値3", "値4"], ev)
+    table(out / f"{name}_shells.csv", ["何発目", "発射(秒)", "記録の番号", "弾X", "弾の高さ", "弾Z"], [[n, round(k / 60, 3), j, round(q[0] + 9000, 3), round(q[1], 3), round(q[2] + 30000, 3)] for n, (k, path) in enumerate(flights, 1) for j, q in enumerate(path)])
+    if eye.note: print(name, eye.note)
     try: log = (sim.WORK / "sim" / name / "server.log").read_text(errors="replace"); (out / f"{name}_server.log").write_text("\n".join(l for l in log.splitlines() if "Server Config" not in l), encoding="utf-8")
     except OSError: pass
     shells, moving, under = count(track, shots, [h[0] / 60 for h in hits], gone)
     ok = bool(S) and S[-1][0] >= sec * 60 - 60 and any(r[0] == "LOADED" and float(r[2]) > 0 for r in rows)
     row = dict(name=name, note=case["note"], ok="有効" if ok else "無効", shots=len(shots), shells=shells, moving=f"{moving}/{under}", damage=round(S[-1][2]) if S else 0)
-    print(f"{name:18} {row['ok']}  発射 {row['shots']}  命中した弾 {row['shells']}  うち走っている間 {row['moving']}  損傷 {row['damage']:>7}{'  壊れて消えた' if gone else ''}  （{case['note']}、{time.time()-began:.0f}秒）", flush=True); return row
+    print(f"{name:18} {row['ok']}  発射 {row['shots']}  命中した弾 {row['shells']}  うち走っている間 {row['moving']}  損傷 {row['damage']:>7}{'  壊れて消えた' if gone else ''}  （{case['note']}、弾の位置 {sum(len(x[1]) > 5 for x in flights)}/{len(flights)}発、{time.time()-began:.0f}秒）", flush=True); return row
 
 
 def fire(a):
@@ -102,7 +107,7 @@ def fire(a):
             chosen.append(known[c])
     if a.ahead is not None: chosen.append(dict(name="own", ahead_m=a.ahead, side_m=a.side, seconds=a.seconds, boat=a.boat, heading_deg=a.heading, move=a.move, note="自分で決めた条件"))
     if not chosen: raise SystemExit("試験の名前か --ahead を付けてください")
-    out = ROOT / "results" / (a.name or time.strftime("%m%d_%H%M%S")); out.mkdir(parents=True, exist_ok=True); gun = bench.prepare(source, out / "_gun", a.trigger)
+    out = ROOT / "results" / (a.name or time.strftime("%m%d_%H%M%S")); out.mkdir(parents=True, exist_ok=True); gun = bench.prepare(source, out / "_gun", a.trigger, a.barge)
     (out / "Enforcer_used.xml").write_bytes(source.read_bytes()); slots = list(range(1, a.j + 1))
     def one(c):
         s = slots.pop(); 
@@ -214,7 +219,7 @@ def main():
     s.add_parser("unpack"); s.add_parser("build"); s.add_parser("cases"); c = s.add_parser("compare"); c.add_argument("a"); c.add_argument("b"); am = s.add_parser("aim"); am.add_argument("folder"); am.add_argument("case", nargs="?"); f = s.add_parser("fire"); f.add_argument("cases", nargs="*")
     for n, d in dict(name=None, gun=None, boat="35", move="go").items(): f.add_argument("--" + n, default=d)
     for n, d in dict(ahead=None, side=0, heading=90, seconds=50, sea=0).items(): f.add_argument("--" + n, type=float, default=d)
-    f.add_argument("--trigger", choices=("direct", "author"), default="direct"); f.add_argument("--physics", type=int, choices=(60, 120, 180), default=180); f.add_argument("-j", type=int, default=1); a = p.parse_args()
+    f.add_argument("--trigger", choices=("direct", "author"), default="direct"); f.add_argument("--physics", type=int, choices=(60, 120, 180), default=180); f.add_argument("-j", type=int, default=1); f.add_argument("--barge", action="store_true", help="砲を浮き台に載せて揺らす（台揺れ試験）"); a = p.parse_args()
     if a.do == "cases": [print(f"{n:18} {r['note']}") for n, r in cases().items()]
     elif a.do == "compare": compare(a.a, a.b)
     elif a.do == "aim": aim(a.folder, a.case)
