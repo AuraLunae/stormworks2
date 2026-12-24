@@ -33,6 +33,25 @@ error=0.05
 -- travel ahead of the boat, so the loop lag is about 0.2-0.3 s in total.
 LEAD_MARGIN=0.3
 
+-- Rounds fired since the gun spawned, counted from the fire pulse on
+-- IB(1). That input used to be &quot;using high trajectory&quot;, which the solver
+-- never used (only the dead iterate() below reads it), so the wire from
+-- the autoloader's FIRE output now goes there instead; see
+-- trial4-analysis.md. Rising edges count rounds; a signal held high is
+-- re-counted every 400 ticks (~6.7 s, just under the autoloader's ~7.9 s
+-- cycle) in case FIRE is a level rather than a pulse. The counter resets
+-- with the micro at spawn/load, like the gun's own round numbering.
+-- shotEl/shotAz: measured launch-line offsets from the barrel direction
+-- (degrees; elevation +up, azimuth + toward +x at zero gun azimuth),
+-- by round number since spawn (167 shots from the deviation-check
+-- experiments plus 381 trial-4 shots; rounds 11+ rest on 1-2 shots each).
+shotEl={-0.0219,-0.0118,0.0570,0.0033,0.0570,-0.0120,-0.0011,0.0542,0.0200,0.0023,0.0615,0.0064,0.0598,0.0306,0.0379,0.0670,0.0542,0.0604,-0.0101}
+shotAz={0.0304,-0.0004,-0.0334,0.0341,-0.0435,-0.0344,-0.0088,-0.0079,-0.0093,-0.0029,-0.0330,0.0176,0.0335,-0.0106,0.0400,-0.0029,0.0424,-0.0246,0.0287}
+shotCount=0
+shotPrev=false
+shotHi=0
+d2r=pi/180
+
 calType=PN('calc mode')
 windCor=PB('wind correction')
 wType=PN('weapon type')//1|0
@@ -60,7 +79,12 @@ function onTick()
     speedY = IN(5)
     speedZ = (IN(6) + IN(8) * 0.5)
 
-	tType = IB(1)
+	local fire=IB(1)
+	if fire and not shotPrev then shotCount=shotCount+1 shotHi=0
+	elseif fire then shotHi=shotHi+1 if shotHi&gt;=400 then shotCount=shotCount+1 shotHi=0 end
+	else shotHi=0 end
+	shotPrev=fire
+	tType=false
 
     if calType == 2 then
 	else
@@ -79,22 +103,18 @@ function onTick()
 			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
 			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
 			-- past 2000 m.
-			-- Trial4 barrel split (trial4-analysis.md): the gun's two barrels
-			-- launch along slightly different lines -- barrel B flies
-			-- ~+0.07 deg higher and ~+0.06 deg righter than barrel A
-			-- (B-A at the target plane: elevation 0.18+1.09 m/km, azimuth
-			-- 0.84+0.51 m/km; every shell fits exact ballistics, so this is
-			-- barrel mounting, not dispersion). At the autoloader's 7.9 s
-			-- cadence shots 3,5 (counter from first) are B, the rest A, but
-			-- the FCS gets no fire signal and the pattern depends on cadence,
-			-- so aim between the two lines: half the B-A offset in both
-			-- axes (halves the worst-case error whichever barrel fires).
+			-- Shot-number correction (fix6, trial4-analysis.md): the
+			-- round about to fire is shotCount+1, so aim off its measured
+			-- launch-line offset (past round 19, unmeasured, use the
+			-- rounds 11-19 mean). Unwired, every round gets round 1's
+			-- correction -- right for the first shot, wrong for rounds
+			-- 3 and 5, so the FIRE wire matters.
 			local dd=dist2(posX,posZ)
-			local rk=m.min(dd/1000,3.5)
-			local dl=AT(0.8+0.5*(0.84+0.51*rk),dd) local cd,sd=C(dl),S(dl)
+			local idx=shotCount+1 if idx&gt;20 then idx=20 end
+			local dl=AT(0.8,dd)+(shotAz[idx] or 0.0101)*d2r local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
-			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))-0.5*(0.18+1.09*rk)
+			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))-m.tan((shotEl[idx] or 0.0409)*d2r)*dd
 
 			rot = AT(-px2,pz2)/pi2
 

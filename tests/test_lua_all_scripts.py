@@ -454,29 +454,30 @@ class TestTrial4Fixes(unittest.TestCase):
 
     def test_lateral_trim(self):
         # dead ahead: aim rotated to the gunner's left of the point by the
-        # 0.8 m aim trim plus half the barrel-B-minus-A azimuth offset
-        # (0.84+0.51 m/km; see TestTrial5Fixes)
-        off = lambda dd: 0.8 + 0.5 * (0.84 + 0.51 * min(dd / 1000, 3.5))
+        # 0.8 m aim trim plus the round-1 azimuth correction (+0.0304 deg;
+        # no fire pulse wired in this harness, so the counter stays at
+        # round 1 -- see TestTrial6Fixes)
+        r1 = math.radians(0.0304)
         out = self.s1(0, -28, 1000)
-        self.assertAlmostEqual(out[26], math.atan2(off(1000), 1000), delta=2e-4)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 1000) + r1, delta=2e-4)
         # off to the side: same rotation applied to the aim point
-        dd = math.hypot(100, 1000); dl = math.atan2(off(dd), dd)
+        dd = math.hypot(100, 1000); dl = math.atan2(0.8, dd) + r1
         px2 = 100 * math.cos(dl) - 1000 * math.sin(dl)
         pz2 = 100 * math.sin(dl) + 1000 * math.cos(dl)
         out = self.s1(100, -28, 1000)
         self.assertAlmostEqual(out[26], math.atan2(-px2, pz2), delta=1e-3)
-        # 3000 m: trim metres (not degrees) + half the barrel split there
+        # 3000 m: 0.8 m trim (metres) + the same angular round-1 correction
         out = self.s1(0, -28, 3000)
-        self.assertAlmostEqual(out[26], math.atan2(off(3000), 3000), delta=1e-4)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 3000) + r1, delta=1e-4)
 
     def test_height_trim(self):
         # elevation solves for a point below the reported height by the
-        # 0.4 m trim (+0.3 past 2000 m) plus half the barrel split
-        # (0.18+1.09 m/km): 0.4+0.64 m at 1000 m, 0.7+1.73 m at 3000 m
+        # 0.4 m trim (+0.3 past 2000 m), adjusted by round 1's measured
+        # elevation offset (-0.0219 deg: aim UP by tan(0.0219)*range)
         out = self.s1(0, -28, 1000)
-        self.assertAlmostEqual(self.shell_height(out[27], 1000), -29.04, delta=0.2)
+        self.assertAlmostEqual(self.shell_height(out[27], 1000), -28 - 0.4 + math.tan(math.radians(0.0219)) * 1000, delta=0.2)
         out = self.s1(0, -28, 3000)
-        self.assertAlmostEqual(self.shell_height(out[27], 3000), -30.43, delta=0.3)
+        self.assertAlmostEqual(self.shell_height(out[27], 3000), -28 - 0.7 + math.tan(math.radians(0.0219)) * 3000, delta=0.3)
 
     def test_wind_scaled_and_clamped(self):
         base = {1: 0, 2: 1000, 3: -28, 13: 0, 16: 0, 17: 0, 18: 0.25, 21: 0.25}
@@ -513,43 +514,68 @@ class TestTrial4Fixes(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
-class TestTrial5Fixes(unittest.TestCase):
-    """Trial 4 re-analysis (see trial4-analysis.md, barrel-split chapter):
-    free ballistic fits of every recorded shell are exact (drag 0.06,
-    g~30, RMS ~1 mm), yet the shots split into two launch-line clusters
-    ~0.07 deg apart -- the gun's two barrels are mounted slightly
-    differently (B higher and righter). At the autoloader's fixed 7.9 s
-    cadence the B shots are #3 and #5 of each engagement; the FCS has no
-    fire signal wired, so script1 aims halfway between the barrel lines:
-    half the B-A offset in elevation (0.09+0.545 m/km) and azimuth
-    (0.42+0.255 m/km), on top of the trial4 trims. The split terms are
-    clamped at 3.5 km (the measured range) against extrapolation."""
+class TestTrial6Fixes(unittest.TestCase):
+    """Shot-number correction (see trial4-analysis.md): the launch-line
+    offset from the barrel direction depends on how many rounds the gun
+    has fired since it spawned (measured on 167 deviation-check shots
+    plus trial 4's 381; residuals after the per-round table are
+    sigma ~0.003-0.005 deg). script1 counts rounds from the fire pulse
+    on IB(1) (the repurposed high-trajectory input) and aims off each
+    round's measured offset; past round 19 it uses the rounds 11-19
+    mean. Unwired, every round gets round 1's correction."""
 
-    def s1(self, px, py, pz):
-        rt = make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+    EL = [-0.0219, -0.0118, 0.0570, 0.0033, 0.0570, -0.0120, -0.0011, 0.0542, 0.0200, 0.0023,
+          0.0615, 0.0064, 0.0598, 0.0306, 0.0379, 0.0670, 0.0542, 0.0604, -0.0101]
+    AZ = [0.0304, -0.0004, -0.0334, 0.0341, -0.0435, -0.0344, -0.0088, -0.0079, -0.0093, -0.0029,
+          -0.0330, 0.0176, 0.0335, -0.0106, 0.0400, -0.0029, 0.0424, -0.0246, 0.0287]
+
+    def rt(self):
+        return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+
+    def aim(self, rt, fire=False, hold=0, dd=2000.0):
         out = {}
-        for _ in range(3):
-            out, _ = tick(rt, {1: px, 2: py, 3: pz})
+        for _ in range(hold):
+            out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True})
+        out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True} if fire else {})
         return out
 
-    def test_aim_between_barrel_lines(self):
-        # at 2000 m the lateral aim sits 0.8 (trim) + 0.93 (half split) m
-        # left of the reported point, and elevation solves for a point
-        # 0.4 (trim) + 1.18 (half split) m below it
-        lat = 0.8 + 0.5 * (0.84 + 0.51 * 2.0)
-        out = self.s1(0, -28, 2000)
-        self.assertAlmostEqual(out[26], math.atan2(lat, 2000), delta=1e-4)
-        vh = 700 * math.cos(out[27])
-        t = -math.log(1 - 0.06 * 2000 / vh) / 0.06
-        h = -30 * t / 0.06 + (30 / 0.06 + 700 * math.sin(out[27])) * (1 - math.exp(-0.06 * t)) / 0.06
-        self.assertAlmostEqual(h, -28 - 0.4 - 0.5 * (0.18 + 1.09 * 2.0), delta=0.25)
+    def pulse(self, rt):
+        tick(rt, {1: 0, 2: -28, 3: 2000}, {1: True})
+        tick(rt, {1: 0, 2: -28, 3: 2000}, {})
 
-    def test_split_clamped_beyond_measured_range(self):
-        # the range term stops growing past 3.5 km: at 6000 m the lateral
-        # offset is the 3.5 km value, not the extrapolated one
-        lat35 = 0.8 + 0.5 * (0.84 + 0.51 * 3.5)
-        out = self.s1(0, -28, 6000)
-        self.assertAlmostEqual(out[26], math.atan2(lat35, 6000), delta=1e-4)
+    def expect(self, rt, rnd, dd=2000.0):
+        # aim for round `rnd` (1-based; >19 -> rounds 11-19 mean)
+        el = self.EL[rnd - 1] if rnd <= 19 else sum(self.EL[10:]) / 9
+        az = self.AZ[rnd - 1] if rnd <= 19 else sum(self.AZ[10:]) / 9
+        out = self.aim(rt, dd=dd)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, dd) + math.radians(az), delta=2e-4)
+        py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0) - math.tan(math.radians(el)) * dd
+        self.assertAlmostEqual(TestTrial4Fixes.shell_height(out[27], dd), py, delta=0.3)
+
+    def test_no_wire_keeps_round1(self):
+        rt = self.rt()
+        self.expect(rt, 1)
+        self.expect(rt, 1)  # still round 1 without pulses
+
+    def test_counter_advances_per_round(self):
+        rt = self.rt()
+        self.expect(rt, 1)
+        self.pulse(rt); self.expect(rt, 2)
+        self.pulse(rt); self.expect(rt, 3)
+        self.pulse(rt); self.expect(rt, 4)
+        self.pulse(rt); self.expect(rt, 5)
+
+    def test_level_signal_recounts(self):
+        # FIRE held high (level, not pulse): edge counts round 1, then the
+        # 400-tick re-count (6.7 s) counts round 2 while still high
+        rt = self.rt()
+        out = self.aim(rt, hold=450)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 2000) + math.radians(self.AZ[2]), delta=2e-4)
+
+    def test_beyond_table_uses_late_mean(self):
+        rt = self.rt()
+        for _ in range(25): self.pulse(rt)
+        self.expect(rt, 20)
 
 
 class TestBuiltXmlScripts(unittest.TestCase):
