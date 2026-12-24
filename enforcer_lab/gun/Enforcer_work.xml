@@ -26,11 +26,12 @@ rot=0
 error=0.05
 
 -- Extra lead time (s) added to the shell flight time when predicting where
--- the target will be. The radar/turret loop lags the real target position
--- (measured on the lab bench: roughly 0.2-0.9 s depending on the target),
--- so aiming only at pos+vel*tof still falls astern of a crossing target.
--- 0.4 s is the middle of that range; tune it if your radar lags more/less.
-LEAD_MARGIN=0.4
+-- the target will be. It compensates the lag of the whole loop (radar
+-- position latch + turret servo following a moving aim point). Bench
+-- trials on the real server (see trial2-analysis.md): with 0.4 s the
+-- first shot at a straight crossing boat landed about 0.1-0.2 s of
+-- travel ahead of the boat, so the loop lag is about 0.2-0.3 s in total.
+LEAD_MARGIN=0.3
 
 calType=PN('calc mode')
 windCor=PB('wind correction')
@@ -64,15 +65,23 @@ function onTick()
     if calType == 2 then
 	else
 
-		rot = AT(-posX,posZ)/pi2
-
-		elv,t,success=iterateCor(posX,posY,posZ,speedX,speedY,speedZ)
-		if success then
-			rot = AT(-posX-speedX*(t+LEAD_MARGIN),posZ+speedZ*(t+LEAD_MARGIN))
-			offset=elv
-			eta=t
+		if dist2(posX,posZ)&lt;5 then
+			-- No target: the radar reports the gun's own position
+			-- (distance 0), which after the base subtraction is a
+			-- point a few metres away. Aiming at it swings the
+			-- turret to a meaningless angle, so hold the last aim.
 		else
-			offset=AT(posY,dist2(posX,posZ))
+
+			rot = AT(-posX,posZ)/pi2
+
+			elv,t,success=iterateCor(posX,posY,posZ,speedX,speedY,speedZ)
+			if success then
+				rot = AT(-posX-speedX*(t+LEAD_MARGIN),posZ+speedZ*(t+LEAD_MARGIN))
+				offset=elv
+				eta=t
+			else
+				offset=AT(posY,dist2(posX,posZ))
+			end
 		end
     end
 
@@ -82,31 +91,40 @@ function onTick()
 end
 
 function iterateCor(PX,PY,PZ,SX,SY,SZ)
-	local dist = dist3(PX,PY,PZ)
-	local elv = AT(PY,dist2(PX,PZ))
-	local w,h=dist*C(elv),dist*S(elv)
-
-	local a,t=elv,0
-
-	-- if tType then a=pi2/4-elv end
-
-	for i=1,10 do
-		local vx,vy=vel*C(a),vel*S(a)
-		t=getTime(vx,w)
+	-- Solve for the launch angle that puts the shell through the
+	-- predicted point. The author's iteration returned the first angle
+	-- whose shell height reached the target height, checking the height
+	-- at the *previous* predicted range: for a target closing in range
+	-- that overshoots (the step is computed with the old, larger range
+	-- but checked against the new, shorter one), so the gun aimed high
+	-- for closing targets -- the bench closer_* cases all flew over.
+	-- This is a Newton iteration on getY(a,t)-h instead: each step
+	-- re-predicts the point at the current flight time and corrects the
+	-- angle by the height error divided by d(getY)/da.
+	local a=AT(PY,dist2(PX,PZ))
+	local t=dist3(PX,PY,PZ)/vel
+	local step=1
+	for i=1,15 do
+		local tt=t+LEAD_MARGIN
+		local w=dist2(PX+SX*tt,PZ+SZ*tt)
+		t=getTime(vel*C(a),w)
 		if t&gt;lifeSpan then
 			return a,t,false
 		end
-		y=getY(vy,t)
-		if y&gt;=h-error then
+		tt=t+LEAD_MARGIN
+		local h=PY+SY*tt
+		local y=getY(vel*S(a),t)
+		local dyda=vel*C(a)*(1-m.exp(-drag*t))/drag
+		if dyda&lt;=0 then
+			return a,t,false
+		end
+		step=(h-y)/dyda
+		a=a+step
+		if abs(step)&lt;0.00001 then
 			return a,t,true
 		end
-		
-		dist = dist3(PX+SX*(t+LEAD_MARGIN),PY+SY*(t+LEAD_MARGIN),PZ+SZ*(t+LEAD_MARGIN))
-		elv = AT(PY+SY*(t+LEAD_MARGIN),dist2(PX+SX*(t+LEAD_MARGIN),PZ+SZ*(t+LEAD_MARGIN)))
-		w,h = dist*C(elv),dist*S(elv)
-		a=a+elv-AT(y,w)
 	end
-	return a,t,false
+	return a,t,abs(step)&lt;0.002
 end
 
 function iterate(dist,elv)
@@ -293,14 +311,23 @@ end
 -- bench that made the lead in script1 about 60x too small, so a crossing
 -- target was always aimed at from astern. For tsim=0 (this vehicle) the
 -- velocity below is used instead; other tsim modes keep the wired speeds.
-VEL_WIN=30            -- window length in ticks (30 ticks = 0.5 s at 60 Hz)
-VEL_MIN=15            -- ticks of history before a velocity is trusted
+-- Averages over 1 s with EWMA smoothing, compensates the estimator's
+-- own lag with a horizontal acceleration term, and damps vertical velocity
+-- hard: a floating target's height only oscillates, so extrapolating
+-- it is wrong. Tuned on real-server records: see trial2-analysis.md.
+VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
+VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
-HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0
+VEL_ALPHA=0.08        -- EWMA weight per tick for velocity (~0.2 s lag)
+ACC_ALPHA=0.06        -- EWMA weight per tick for acceleration
+VY_DAMP=0.2           -- vertical velocity is mostly bobbing: trust 20%
+HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0 ACC_X=0 ACC_Z=0 VEL_ON=false ACC_ON=false
+
+function clampV(x,lo,hi) if x&lt;lo then return lo elseif x&gt;hi then return hi else return x end end
 
 function velUpdate(p)
     local dx,dy,dz=p.x-HIST_X,p.y-HIST_Y,p.z-HIST_Z
-    if HIST_N&gt;0 and dx*dx+dy*dy+dz*dz&gt;VEL_JUMP2 then HIST={} HIST_I=0 HIST_N=0 end
+    if HIST_N&gt;0 and dx*dx+dy*dy+dz*dz&gt;VEL_JUMP2 then HIST={} HIST_I=0 HIST_N=0 VEL_ON=false ACC_ON=false ACC_X,ACC_Z=0,0 end
     HIST_I=HIST_I%VEL_WIN+1
     local slot=HIST[HIST_I]
     if slot then slot.x,slot.y,slot.z=p.x,p.y,p.z else HIST[HIST_I]={x=p.x,y=p.y,z=p.z} end
@@ -311,7 +338,23 @@ function velUpdate(p)
         if HIST_N&gt;=VEL_WIN then oi=HIST_I%VEL_WIN+1 end
         local old=HIST[oi]
         local span=(math.min(HIST_N,VEL_WIN)-1)/60
-        VEL_X=(p.x-old.x)/span VEL_Y=(p.y-old.y)/span VEL_Z=(p.z-old.z)/span
+        local vx,vy,vz=(p.x-old.x)/span,(p.y-old.y)/span,(p.z-old.z)/span
+        if VEL_ON then
+            VEL_X=VEL_X+VEL_ALPHA*(vx-VEL_X) VEL_Y=VEL_Y+VEL_ALPHA*(vy-VEL_Y) VEL_Z=VEL_Z+VEL_ALPHA*(vz-VEL_Z)
+        else
+            VEL_X,VEL_Y,VEL_Z=vx,vy,vz VEL_ON=true
+        end
+        if HIST_N&gt;=VEL_WIN then
+            local mid=HIST[(HIST_I-31)%VEL_WIN+1]
+            local hs=(VEL_WIN/2)/60
+            local ax=clampV(((p.x-mid.x)/hs-(mid.x-old.x)/hs)/hs,-6,6)
+            local az=clampV(((p.z-mid.z)/hs-(mid.z-old.z)/hs)/hs,-6,6)
+            if ACC_ON then
+                ACC_X=ACC_X+ACC_ALPHA*(ax-ACC_X) ACC_Z=ACC_Z+ACC_ALPHA*(az-ACC_Z)
+            else
+                ACC_X,ACC_Z=ax,az ACC_ON=true
+            end
+        end
     else
         VEL_X,VEL_Y,VEL_Z=0,0,0
     end
@@ -350,7 +393,11 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
-tSpeed=Vnew(VEL_X,VEL_Y,VEL_Z)
+-- Lag compensation only: the windowed velocity is centred ~0.7 s ago,
+-- so add 0.7*lag*accel (horizontal). No flight-time quadratic term:
+-- bench weave/turn trials showed it amplifies bobbing more than it helps.
+local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
+tSpeed=Vnew(clampV(VEL_X+clampV(ACC_X*0.5,-3,3),-60,60),vyOut,clampV(VEL_Z+clampV(ACC_Z*0.5,-3,3),-60,60))
 end
 
 if bsim == 1 then
@@ -359,9 +406,10 @@ elseif bsim == 2 then
 bSpeed=QMulVec(QConjugate(q),bSpeed)
 end
 
-if tsim == 1 or 4 then
+-- (author had `tsim == 1 or 4`, always true in Lua; equality restored)
+if tsim == 1 or tsim == 4 then
 tSpeed=QMulVec(QConjugate(qY),tSpeed)
-elseif tsim == 2 or 5 then
+elseif tsim == 2 or tsim == 5 then
 tSpeed=QMulVec(QConjugate(q),tSpeed)
 end
 

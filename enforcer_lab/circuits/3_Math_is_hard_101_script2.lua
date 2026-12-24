@@ -157,14 +157,23 @@ end
 -- bench that made the lead in script1 about 60x too small, so a crossing
 -- target was always aimed at from astern. For tsim=0 (this vehicle) the
 -- velocity below is used instead; other tsim modes keep the wired speeds.
-VEL_WIN=30            -- window length in ticks (30 ticks = 0.5 s at 60 Hz)
-VEL_MIN=15            -- ticks of history before a velocity is trusted
+-- Averages over 1 s with EWMA smoothing, compensates the estimator's
+-- own lag with a horizontal acceleration term, and damps vertical velocity
+-- hard: a floating target's height only oscillates, so extrapolating
+-- it is wrong. Tuned on real-server records: see trial2-analysis.md.
+VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
+VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
-HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0
+VEL_ALPHA=0.08        -- EWMA weight per tick for velocity (~0.2 s lag)
+ACC_ALPHA=0.06        -- EWMA weight per tick for acceleration
+VY_DAMP=0.2           -- vertical velocity is mostly bobbing: trust 20%
+HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0 ACC_X=0 ACC_Z=0 VEL_ON=false ACC_ON=false
+
+function clampV(x,lo,hi) if x<lo then return lo elseif x>hi then return hi else return x end end
 
 function velUpdate(p)
     local dx,dy,dz=p.x-HIST_X,p.y-HIST_Y,p.z-HIST_Z
-    if HIST_N>0 and dx*dx+dy*dy+dz*dz>VEL_JUMP2 then HIST={} HIST_I=0 HIST_N=0 end
+    if HIST_N>0 and dx*dx+dy*dy+dz*dz>VEL_JUMP2 then HIST={} HIST_I=0 HIST_N=0 VEL_ON=false ACC_ON=false ACC_X,ACC_Z=0,0 end
     HIST_I=HIST_I%VEL_WIN+1
     local slot=HIST[HIST_I]
     if slot then slot.x,slot.y,slot.z=p.x,p.y,p.z else HIST[HIST_I]={x=p.x,y=p.y,z=p.z} end
@@ -175,7 +184,23 @@ function velUpdate(p)
         if HIST_N>=VEL_WIN then oi=HIST_I%VEL_WIN+1 end
         local old=HIST[oi]
         local span=(math.min(HIST_N,VEL_WIN)-1)/60
-        VEL_X=(p.x-old.x)/span VEL_Y=(p.y-old.y)/span VEL_Z=(p.z-old.z)/span
+        local vx,vy,vz=(p.x-old.x)/span,(p.y-old.y)/span,(p.z-old.z)/span
+        if VEL_ON then
+            VEL_X=VEL_X+VEL_ALPHA*(vx-VEL_X) VEL_Y=VEL_Y+VEL_ALPHA*(vy-VEL_Y) VEL_Z=VEL_Z+VEL_ALPHA*(vz-VEL_Z)
+        else
+            VEL_X,VEL_Y,VEL_Z=vx,vy,vz VEL_ON=true
+        end
+        if HIST_N>=VEL_WIN then
+            local mid=HIST[(HIST_I-31)%VEL_WIN+1]
+            local hs=(VEL_WIN/2)/60
+            local ax=clampV(((p.x-mid.x)/hs-(mid.x-old.x)/hs)/hs,-6,6)
+            local az=clampV(((p.z-mid.z)/hs-(mid.z-old.z)/hs)/hs,-6,6)
+            if ACC_ON then
+                ACC_X=ACC_X+ACC_ALPHA*(ax-ACC_X) ACC_Z=ACC_Z+ACC_ALPHA*(az-ACC_Z)
+            else
+                ACC_X,ACC_Z=ax,az ACC_ON=true
+            end
+        end
     else
         VEL_X,VEL_Y,VEL_Z=0,0,0
     end
@@ -214,7 +239,11 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
-tSpeed=Vnew(VEL_X,VEL_Y,VEL_Z)
+-- Lag compensation only: the windowed velocity is centred ~0.7 s ago,
+-- so add 0.7*lag*accel (horizontal). No flight-time quadratic term:
+-- bench weave/turn trials showed it amplifies bobbing more than it helps.
+local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
+tSpeed=Vnew(clampV(VEL_X+clampV(ACC_X*0.5,-3,3),-60,60),vyOut,clampV(VEL_Z+clampV(ACC_Z*0.5,-3,3),-60,60))
 end
 
 if bsim == 1 then
@@ -223,9 +252,10 @@ elseif bsim == 2 then
 bSpeed=QMulVec(QConjugate(q),bSpeed)
 end
 
-if tsim == 1 or 4 then
+-- (author had `tsim == 1 or 4`, always true in Lua; equality restored)
+if tsim == 1 or tsim == 4 then
 tSpeed=QMulVec(QConjugate(qY),tSpeed)
-elseif tsim == 2 or 5 then
+elseif tsim == 2 or tsim == 5 then
 tSpeed=QMulVec(QConjugate(q),tSpeed)
 end
 

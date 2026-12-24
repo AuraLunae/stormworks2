@@ -42,6 +42,15 @@ class TestCount(unittest.TestCase):
     def test_empty_track(self):
         self.assertEqual(lab.count([], [1.0], [2.0]), (0, 0, 0))
 
+    def test_gone_counts_as_hit_and_excludes_later_shots(self):
+        # A small boat breaks up and despawns when hit (fast_1000 /
+        # slow_small_1000 in the real-server trials): the despawn moment
+        # is the hit, and shots fired after it are at nothing.
+        track = [track_row(t / 10, 10 * t / 10) for t in range(51)]
+        tof = 1000 / 690
+        shells, moving, under = lab.count(track, [1.0, 4.0], [], gone=1.0 + tof)
+        self.assertEqual((shells, moving, under), (1, 1, 1))
+
 
 class TestAim(unittest.TestCase):
     def _write_case(self, folder):
@@ -60,6 +69,39 @@ class TestAim(unittest.TestCase):
             w.writerow(["秒", "出来事", "値1"])
             w.writerow([5.0, "発射", ""])
             w.writerow([12.9, "発射", ""])
+
+    def test_shell_height_error_is_zero_for_ballistic_elevation(self):
+        # Elevation solved with the author's own ballistic formulas must
+        # give ~zero height error at the target (900+m ahead of the muzzle).
+        def shell_y(a, s):
+            drag, g = 0.06, 30.0
+            vh = 700 * math.cos(a); t = -math.log(1 - drag * s / vh) / drag
+            return 29.0 - g * t / drag + (g / drag + 700 * math.sin(a)) * (1 - math.exp(-drag * t)) / drag
+        lo, hi = 0.0, 0.2
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            if shell_y(mid, 956.0) < 0.0: lo = mid
+            else: hi = mid
+        r = track_row(0.0, 0.0)
+        r[6] = 0.0; r[7] = math.degrees((lo + hi) / 2)     # gun azimuth / elevation
+        r[11], r[12], r[13] = 0.0, 29.0, 44.0              # muzzle (track_row defaults)
+        self.assertAlmostEqual(lab._shell_height_error(r, 0.0, 0.0, 1000.0), 0.0, delta=0.5)
+
+    def test_aim_skips_shots_after_gone(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            self._write_case(folder)
+            with open(folder / "crossx_events.csv", "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["秒", "出来事", "値1"])
+                w.writerow([5.0, "発射", ""])
+                w.writerow([8.0, "標的が壊れて消えた", ""])
+                w.writerow([12.9, "発射", ""])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                lab.aim(str(folder))
+            out = buf.getvalue()
+        self.assertRegex(out, r"crossx\s+1\s+1\s")
 
     def test_aim_reports_missing_lead(self):
         with tempfile.TemporaryDirectory() as d:
