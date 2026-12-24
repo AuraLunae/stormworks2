@@ -1,0 +1,20 @@
+# Unpacked game (250 MB class, Windows dedicated-server files).
+# Re-create by unzipping enforcer_lab_2of4..4of4_game.zip into the same
+# place as enforcer_lab_1of4_program.zip (see README.md).
+enforcer_lab/game/
+
+# Bench run scratch space (Wine prefixes, per-case server dirs).
+enforcer_lab/work/
+
+# Detailed trial logs. The baseline summary is the curated reference
+# dataset and stays; full track/events/server logs are re-created by
+# unzipping enforcer_lab_1of4_program.zip, or by new `lab.py fire` runs.
+enforcer_lab/results/**
+!enforcer_lab/results/baseline/
+!enforcer_lab/results/baseline/summary.csv
+
+# Local machine configuration / caches
+enforcer_lab/stormworks_dir.txt
+__pycache__/
+*.pyc
+.pytest_cache/
