@@ -1,0 +1,299 @@
+"""Actually execute every Lua script in circuits/ (and in the built
+gun/Enforcer_work.xml) under lupa, with the Stormworks API mocked
+(input/output/property/screen). This is not the game server: it proves
+the Lua code itself runs for thousands of ticks without errors and
+that the fire-control chain leads moving targets, including weave,
+turning, target-switch jumps and noisy stepped radar positions.
+"""
+import math
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+LAB = Path(__file__).resolve().parents[1] / "enforcer_lab"
+sys.path.insert(0, str(LAB))
+
+try:
+    import lupa.lua53 as _lupa
+    HAS_LUPA = True
+except ImportError:
+    HAS_LUPA = False
+
+# NB: the mock registry must not live in _G: 6_Autoloader_script2.lua
+# legitimately (in the game, where property.* are C functions) assigns
+# its HUD green component to the global _G, overwriting the Lua _G table.
+MOCK = """
+__LAB_REG__={inn={}, inb={}, out={}, outb={}, prop={}, propb={}, draws=0, prop_default=0}
+input={getNumber=function(n) return __LAB_REG__.inn[n] or 0 end, getBool=function(n) return __LAB_REG__.inb[n] or false end}
+output={setNumber=function(n,v) __LAB_REG__.out[n]=v end, setBool=function(n,v) __LAB_REG__.outb[n]=v end}
+property={getNumber=function(n) local v=__LAB_REG__.prop[n] if v~=nil then return v end return __LAB_REG__.prop_default or 0 end,
+          getBool=function(n) local v=__LAB_REG__.propb[n] if v~=nil then return v end return false end}
+screen={getWidth=function() return 96 end, getHeight=function() return 64 end,
+        setColor=function(...) end, drawRectF=function(...) end, drawRect=function(...) end,
+        drawLine=function(...) end, drawCircle=function(...) end,
+        drawText=function(...) __LAB_REG__.draws=__LAB_REG__.draws+1 end, drawTextBox=function(...) __LAB_REG__.draws=__LAB_REG__.draws+1 end}
+"""
+
+
+def make(code, propn=None, propb=None, prop_default=0):
+    rt = _lupa.LuaRuntime()
+    rt.execute(MOCK)
+    reg = rt.globals()["__LAB_REG__"]
+    reg["prop"] = rt.table_from(propn or {})
+    reg["propb"] = rt.table_from(propb or {})
+    reg["prop_default"] = prop_default
+    rt.execute(code)
+    return rt
+
+
+def tick(rt, nums=None, bools=None, draw=False):
+    reg = rt.globals()["__LAB_REG__"]
+    reg["inn"] = rt.table_from(nums or {})
+    reg["inb"] = rt.table_from(bools or {})
+    rt.execute("__LAB_REG__.out={}; __LAB_REG__.outb={}")
+    rt.globals()["onTick"]()
+    if draw:
+        f = rt.globals()["onDraw"]
+        if f is not None:
+            f()
+    out, outb = reg["out"], reg["outb"]
+    return ({i: out[i] for i in range(1, 41)}, {i: outb[i] for i in range(1, 41)})
+
+
+def finite(x):
+    return x is not None and math.isfinite(x)
+
+
+MATH1 = (LAB / "circuits/3_Math_is_hard_101_script1.lua").read_text(encoding="utf-8")
+MATH2 = (LAB / "circuits/3_Math_is_hard_101_script2.lua").read_text(encoding="utf-8")
+RADAR = (LAB / "circuits/4_Radar_to_XYZ_script1.lua").read_text(encoding="utf-8")
+AUTO1 = (LAB / "circuits/6_Autoloader_script1.lua").read_text(encoding="utf-8")
+AUTO2 = (LAB / "circuits/6_Autoloader_script2.lua").read_text(encoding="utf-8")
+AUTO3 = (LAB / "circuits/6_Autoloader_script3.lua").read_text(encoding="utf-8")
+
+AUTO2_PROPS = {"HUD Scale X": 1, "HUD Scale Y": 1, "HUD Translate X": 0, "HUD Translate Y": 0,
+               "HUD R": 255, "HUD G": 255, "HUD B": 255, "HUD Lock Rect Size": 10}
+AUTO3_PROPS = {"Range 1": 1000, "Range 2": 2000, "Range 3": 3000, "Range 4": 4000,
+               "Rotate Duration": 20, "Tracking FOV": 0.13}
+
+
+def chain(script1, script2, pos_fn, seconds):
+    """Run script2+script1 chained as in the vehicle. pos_fn(tick) -> measured
+    (east, up, ahead) position. Upstream IN4/IN5 get the per-tick delta of
+    the measured position, as the Instrument Panel delta blocks produce."""
+    rt1 = make(script1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+    rt2 = make(script2, {"target pos input mode": 0, "target speed input mode": 0,
+                         "base speed input mode": 2}, {"wind correction": True})
+    turret = 0.0
+    extra = {}
+    prev = None
+    hist = []
+    for tickno in range(int(seconds * 60)):
+        x, y, z = pos_fn(tickno)
+        dx = x - prev[0] if prev else 0.0
+        dr = z - prev[2] if prev else 0.0
+        prev = (x, y, z)
+        inn = {1: x, 2: z, 3: y, 4: dx, 5: dr, 15: turret, 18: 0.25}
+        inn.update(extra)
+        o2, _ = tick(rt2, inn)
+        o1, _ = tick(rt1, {n: o2[n] for n in range(1, 9)})
+        extra = {26: o1[26], 27: o1[27]}
+        f = max(-0.5, min(0.5, -60 * o2[9]))
+        turret += f * 0.25 / 60
+        hist.append(dict(t=(tickno + 1) / 60, yaw=turret * 360, vel=(o2[4], o2[5], o2[6]),
+                         rot9=o2[9], on10=o2[10], eta=o1[25], elev=o1[27], pos=(x, y, z)))
+    return hist
+
+
+def along_error(last, vx, vz):
+    px, py, pz = last["pos"]
+    predx, predz = px + vx * last["eta"], pz + vz * last["eta"]
+    dh = math.hypot(predx, predz)
+    gb = math.radians(last["yaw"])
+    aimx, aimz = math.sin(gb) * dh, math.cos(gb) * dh
+    spd = math.hypot(vx, vz)
+    return ((aimx - predx) * vx + (aimz - predz) * vz) / spd
+
+
+@unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestAllScriptsRun(unittest.TestCase):
+    def test_every_script_ticks_and_draws(self):
+        cases = [
+            ("math1", MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True}, True),
+            ("math2", MATH2, {"target pos input mode": 0, "target speed input mode": 0, "base speed input mode": 2}, {"wind correction": True}, False),
+            ("radar", RADAR, {}, {}, True),
+            ("auto1", AUTO1, {}, {}, True),
+            ("auto2", AUTO2, AUTO2_PROPS, {}, True),
+            ("auto3", AUTO3, AUTO3_PROPS, {}, True),
+        ]
+        for name, code, pn, pb, draw in cases:
+            with self.subTest(script=name):
+                rt = make(code, pn, pb)
+                for _ in range(120):
+                    tick(rt, {1: 100, 2: 100, 3: -28, 5: 10, 6: 20}, {3: True}, draw=draw)
+                self.assertIsNotNone(rt.globals()["onTick"])
+
+    def test_radar_to_xyz(self):
+        rt = make(RADAR)
+        out, _ = tick(rt, {1: 0, 2: 0, 3: 1000, 8: 10, 9: 20, 10: 29})
+        self.assertAlmostEqual(out[4], 10, delta=1e-6)
+        self.assertAlmostEqual(out[5], 1020, delta=1e-6)
+        self.assertAlmostEqual(out[6], 29, delta=1e-6)
+        out, _ = tick(rt, {2: -0.25, 3: 1000})   # radar yawed to the east
+        self.assertAlmostEqual(out[4], 1000, delta=1)
+        self.assertAlmostEqual(out[5], 0, delta=1)
+        out, _ = tick(rt, {2: 0.25, 3: 1000})    # west
+        self.assertAlmostEqual(out[4], -1000, delta=1)
+        out, _ = tick(rt, {1: 0.05, 3: 1000})    # pitched up 18 degrees
+        self.assertAlmostEqual(out[6], math.sin(math.radians(18)) * 1000, delta=1)
+        self.assertAlmostEqual(out[5], math.cos(math.radians(18)) * 1000, delta=1)
+
+    def test_autoloader_display_script(self):
+        rt = make(AUTO1)
+        for pitch, yaw, zoom, bearing in [(0.05, 0.1, 0.5, -0.25), (-0.05, -0.1, 0, 0.25), (0, 0, 0, 0)]:
+            tick(rt, {1: 1000, 2: bearing, 3: 500, 4: pitch, 5: yaw, 6: zoom}, draw=True)
+        self.assertGreater(rt.globals()["__LAB_REG__"]["draws"], 0)
+
+    def test_autoloader_hud_script(self):
+        rt = make(AUTO2, AUTO2_PROPS)
+        nums = {5: 100, 6: 200, 7: 0.01, 8: 0.01, 29: 0.1, 28: 1000}
+        for i in range(11, 26):
+            nums[i] = 100
+        for blink in (True, False):
+            for _ in range(30):
+                tick(rt, nums, {3: True, 32: blink}, draw=True)
+
+    def test_autoloader_radar_script_sequence(self):
+        rt = make(AUTO3, AUTO3_PROPS)
+        last_out, last_outb = {}, {}
+        max_ds = 0.0
+        for tickno in range(3000):
+            nums = {5: 0, 6: 150 if 100 <= tickno < 160 else 0, 7: 0, 8: 0}
+            bools = {3: True}
+            if tickno == 500:      # press Range button (rect x1 y24 w6 h7)
+                bools[1] = True; nums[1] = 3; nums[2] = 27
+            if tickno == 700:      # press Lock button (rect x8 y24 w6 h7)
+                bools[1] = True; nums[1] = 10; nums[2] = 27
+            last_out, last_outb = tick(rt, nums, bools)
+            for i in range(11, 16):
+                if last_out[i]:
+                    max_ds = max(max_ds, last_out[i])
+        self.assertGreater(max_ds, 1)                    # echo distances were stored
+        self.assertEqual(last_out[28], 2000)             # Range button advanced to Range 2
+        self.assertTrue(last_outb[4])                    # lock engaged after button release
+
+
+@unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestFcsSweep(unittest.TestCase):
+    def test_still_distances(self):
+        elevs = []
+        for d in (300, 500, 1000, 2000, 3000):
+            with self.subTest(dist=d):
+                h = chain(MATH1, MATH2, lambda k, d=d: (0.0, -28.0, float(d)), 5)
+                last = h[-1]
+                self.assertAlmostEqual(last["yaw"], 0.0, delta=0.5)
+                self.assertTrue(finite(last["eta"]) and last["eta"] > 0)
+                self.assertTrue(all(finite(v) for v in last["vel"]))
+                elevs.append(last["elev"])
+        self.assertEqual(elevs, sorted(elevs))  # elevation compensation grows with range
+
+    def test_cross_matrix(self):
+        for dist, v, sign in [(500, 11.3, 1), (1000, 11.3, 1), (1500, 11.3, 1), (2000, 11.3, 1),
+                              (1000, 5.0, 1), (1000, 15.0, 1), (1000, 11.3, -1)]:
+            with self.subTest(dist=dist, v=v * sign):
+                x0 = -sign * v * 4
+                h = chain(MATH1, MATH2, lambda k, x0=x0, v=v * sign, d=dist: (x0 + v * k / 60, -28.0, float(d)), 8)
+                err = along_error(h[-1], v * sign, 0.0)
+                self.assertTrue(-3 < err < 0.9 * v + 3, f"along-track error {err:.1f} m")
+                self.assertAlmostEqual(h[-1]["vel"][0], v * sign, delta=1.0)
+
+    def test_weave_target(self):
+        def pos(k):
+            t = k / 60
+            # segments of 8 s: east 8 s, west 8 s, east ...
+            seg = int(t // 8)
+            base = -200 + (0 if seg == 0 else 0)
+            # integral of +/-11.3 with flips every 8 s, starting at -200
+            full = seg * 8
+            x = -200 + sum((11.3 if s % 2 == 0 else -11.3) * 8 for s in range(seg))
+            x += (11.3 if seg % 2 == 0 else -11.3) * (t - full)
+            return (x, -28.0, 1500.0)
+        h = chain(MATH1, MATH2, pos, 24)
+        at = lambda tt: min(h, key=lambda r: abs(r["t"] - tt))
+        self.assertGreater(at(7)["vel"][0], 8)    # eastbound before flip
+        self.assertLess(at(9.5)["vel"][0], -8)    # estimator followed the flip within ~1.5 s
+        self.assertGreater(at(17.5)["vel"][0], 8)
+
+    def test_turning_target(self):
+        R, om = 500.0, 11.3 / 500.0
+        def pos(k):
+            a = om * k / 60
+            return (-R * math.cos(a), -28.0, 1000 + R * math.sin(a))
+        h = chain(MATH1, MATH2, pos, 12)
+        last = h[-1]
+        a = om * 12
+        tvx, tvz = R * om * math.sin(a), R * om * math.cos(a)
+        self.assertAlmostEqual(last["vel"][0], tvx, delta=3.0)
+        self.assertAlmostEqual(last["vel"][2], tvz, delta=3.0)
+        self.assertTrue(all(finite(v) for v in last["vel"]))
+
+    def test_target_jump_resets_velocity(self):
+        def pos(k):
+            x = -100 + 11.3 * k / 60 + (600 if k >= 180 else 0)
+            return (x, -28.0, 1000.0)
+        h = chain(MATH1, MATH2, pos, 8)
+        spike = max(abs(r["vel"][0]) for r in h[180:211])
+        self.assertLess(spike, 25)
+        self.assertAlmostEqual(h[-1]["vel"][0], 11.3, delta=1.0)
+
+    def test_noisy_positions(self):
+        rng = random.Random(42)
+        def pos(k):
+            return (-100 + 11.3 * k / 60 + rng.uniform(-2, 2), -28.0, 1000 + rng.uniform(-2, 2))
+        h = chain(MATH1, MATH2, pos, 8)
+        self.assertAlmostEqual(h[-1]["vel"][0], 11.3, delta=4.5)
+        err = along_error(h[-1], 11.3, 0.0)
+        self.assertTrue(-15 < err < 15, f"along-track error {err:.1f} m")
+
+    def test_weapon_types(self):
+        for wt in range(1, 9):
+            with self.subTest(weapon_type=wt):
+                rt = make(MATH1, {"calc mode": 1, "weapon type": wt}, {"wind correction": True})
+                out = {}
+                for _ in range(5):
+                    out, _ = tick(rt, {2: -28, 3: 1000})
+                self.assertTrue(all(finite(out[i]) for i in (25, 26, 27)))
+                if wt >= 3:
+                    self.assertGreater(out[25], 0)  # reachable: flight time computed
+
+    def test_calc_mode_2_and_wind_guard(self):
+        rt = make(MATH1, {"calc mode": 2, "weapon type": 6}, {"wind correction": True})
+        out, _ = tick(rt, {1: 100, 2: -28, 3: 1000})
+        self.assertTrue(finite(out[26]))  # author's mode 2: no calculation, output stays sane
+        rt2 = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0, "base speed input mode": 2}, {"wind correction": True})
+        out, _ = tick(rt2, {1: 100, 2: 1000, 3: -28, 18: 0, 20: 10, 21: 0.3})  # top tilt 0: old code divided by sin(0)
+        self.assertTrue(finite(out[7]) and finite(out[8]))
+        out, _ = tick(rt2, {1: 100, 2: 1000, 3: -28, 18: 0.25, 20: 5, 21: 0})
+        self.assertAlmostEqual(out[8], 5.0, delta=1e-6)
+
+
+@unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestBuiltXmlScripts(unittest.TestCase):
+    def test_scripts_extracted_from_built_vehicle_run(self):
+        from core import circuits
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "circuits"
+            circuits.unpack(LAB / "gun/Enforcer_work.xml", folder)
+            s1 = (folder / "3_Math_is_hard_101_script1.lua").read_text(encoding="utf-8")
+            s2 = (folder / "3_Math_is_hard_101_script2.lua").read_text(encoding="utf-8")
+        self.assertEqual(s1.replace("\r\n", "\n"), MATH1.replace("\r\n", "\n"))
+        self.assertEqual(s2.replace("\r\n", "\n"), MATH2.replace("\r\n", "\n"))
+        h = chain(s1, s2, lambda k: (-125 + 11.3 * k / 60, -28.0, 962.0), 6)
+        err = along_error(h[-1], 11.3, 0.0)
+        self.assertTrue(-3 < err < 13, f"along-track error {err:.1f} m")
+
+
+if __name__ == "__main__":
+    unittest.main()
