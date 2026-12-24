@@ -40,11 +40,13 @@ python3 lab.py compare baseline fix1   # 作者のままの結果と比べる
 2. 速度の成分の入れ替え忘れ（位置は `(IN1, IN3, IN2)`、速度は `(IN4, IN5, IN6)` のまま。前進速度が上下成分に入っていた。上下速度は未接続）。
 3. レーダー/砲塔側の遅れ約0.2〜0.9秒が残る。
 
-修正：script2 で位置履歴（30ティック窓）から速度を推定（tsim=0 のときのみ、跳躍したらリセット）、script1 で予測に `LEAD_MARGIN = 0.4` 秒を加算。ついでに log のガードと失敗時の仰角の残留防止、風計算のゼロ除算ガード。詳細は `はじめに.md` の新節を参照。
+修正：script2 で位置履歴（60ティック窓、指数平滑化）から速度を推定（tsim=0 のときのみ、跳躍したらリセット。波で上下する標的の上下速度は減衰）、script1 で予測に `LEAD_MARGIN = 0.3` 秒を加算、仰角の反復を Newton 法に書き換え（近づく標的で逆に高く向く問題の修正）。ついでに log のガードと失敗時の仰角の残留防止、風計算のゼロ除算ガード、`tsim` の比較の作者バグ修正。詳細は `はじめに.md` の新節と [`trial2-analysis.md`](trial2-analysis.md) を参照。
+
+実サーバーで前回の修正版を全21試験撃った結果、横切る船には当たるようになった一方、近づく船で仰角が逆に上がって全て外れる問題と、静止標的で仰角が約3倍ぶれる問題が見つかりました（記録と分析は `Enforcer_試験結果2.zip` と [`trial2-analysis.md`](trial2-analysis.md)）。上記の修正はその2つに対するもので、`results/fixed1/summary.csv` に fix1 の結果が残してあります。
 
 ### 試験ツールの改善（`lab.py`、`core/`）
 
-- `lab.py aim <結果>` を追加：発射ごとに照準のずれと「リード不足の秒数」を出す。旧 track.csv（見出し名が重複）も列順で読める。
+- `lab.py aim <結果>` を追加：発射ごとに照準のずれと「リード不足の秒数」、弾道計算による高さのずれ（距離方向の誤差）を出す。旧 track.csv（見出し名が重複）も列順で読める。記録には壊れて消えた標的の GONE 時刻も残るようになった。
 - `lab.py build` / `unpack` / `cases` がゲーム未展開でも動くようにした（従来は部品定義を読むためゲーム必須だった）。Lua 検証を `core/luacheck.py` に分離し、部品定義は遅延解決（`core/parts.py` の `game_dir()`）。
 - `count()` の「うち走っている間」の判定を修正：最高速度を試験全体の最大として取り続け、1秒窓の速度を時間で割る（従来は1発目時点の速度が最高速度のまま固定されていた）。
 - track.csv の見出しの重複（「高さ」「Z」×2）を解消。
@@ -54,14 +56,14 @@ python3 lab.py compare baseline fix1   # 作者のままの結果と比べる
 ## Git に入れていないもの
 
 - `enforcer_lab/game/` … ゲーム本体の展開先（2of4〜4of4 の zip から再展開できます）。
-- `enforcer_lab/results/` の詳細ログ … `results/baseline/summary.csv` のみ同梱。track/events の詳細は 1of4 の zip 内にあり、展開するか撃ち直せば得られます。
+- `enforcer_lab/results/` の詳細ログ … `results/baseline/summary.csv` と `results/fixed1/summary.csv` のみ同梱。track/events の詳細は 1of4 の zip（baseline）と `Enforcer_試験結果2.zip`（fixed1）内にあり、展開するか撃ち直せば得られます。
 - `enforcer_lab/work/`、`__pycache__/`、`enforcer_lab/stormworks_dir.txt`（使う人の環境のパス）
 
 ## 検証状況
 
-- `python3 -m unittest discover -s tests`：37テスト合格（`pip install lupa numpy` が必要）。Lua の全6スクリプトを実際に実行し（構文だけでなく `onTick`/`onDraw` を数千ティック）、砲の2スクリプトを実車配線のとおりにつないだ連鎖シミュレーションで、静止/横切り左右/遠ざかる/斜め/蛇行/旋回/標的ジャンプ/ノイズと、DELTA 信号が1/60でもリードが付くことを確認。詳細は [`lua-verification.md`](lua-verification.md)。
-- ベースライン記録に対する `lab.py aim` が従来の解析値（cross_1000 約−2.3秒など）を再現。
+- `python3 -m unittest discover -s tests`：45テスト合格（`pip install lupa numpy` が必要）。Lua の全6スクリプトを実際に実行し（構文だけでなく `onTick`/`onDraw` を数千ティック）、砲の2スクリプトを実車配線のとおりにつないだ連鎖シミュレーションで、静止/横切り左右/遠ざかる/斜め/蛇行/旋回/標的ジャンプ/ノイズと、DELTA 信号が1/60でもリードが付くことを確認。今回 fix2 の回帰テスト（近づく標的で仰角が下がること、標的なしのとき最後の照準を保持すること、上下速度の減衰、静止標的での仰角のぶれ、半径46m旋回の照準、船が壊れて消えた場合の採点）も含む。詳細は [`lua-verification.md`](lua-verification.md) と [`trial2-analysis.md`](trial2-analysis.md)。
+- ベースライン記録に対する `lab.py aim` が従来の解析値（cross_1000 約−2.3秒など）を再現し、fix1 の記録に対しては近づく標的で高さのずれ +5〜9m を再現（`still_45deg` は未捕捉として「−」）。
 - ゲーム定義だけを展開した環境で `bench.prepare`（試験用改造）と `analyze.Ship` / `as_vehicle` / `report` の動作を確認。
 - `lab.py build` で `gun/Enforcer_work.xml` を再構築し、unpack 往復で circuits/ と一致することを確認。
 
-**未検証**：実サーバー（Wine + server64.exe）での発射確認はしていません。開発環境に Wine 自体が無く（`server64.exe` は Windows 実行ファイル）、メモリ3.8GBではサーバー1台（約3GB）も不足気味だったためです。Lua コード自体の実行確認は上記のとおり実施済みで、残りはゲーム側（レーダー実測値・砲塔物理・当たり判定）です。`はじめに.md` の手順（`fire cross_1000 --name fix1` → `aim fix1` → `compare baseline fix1`）で、自分の Linux / WSL2 環境で確認してください。`still_45deg` がベンチで当たらない件も、砲計算自体は45度に向くことを確認済みですが、原因（レーダーロックか物理干渉か）の特定と修正は残っています。
+**実サーバーでの確認状況**：前回の修正版（fix1）は実サーバーで全21試験撃って確認済みです（横切る船は全て当たるようになりました。記録と分析は [`trial2-analysis.md`](trial2-analysis.md)）。現在の修正版（fix2）は、fix1 の実測で見つかった2つの問題（近づく船で仰角が逆に上がること、静止標的で仰角がぶれること）を直したもので、実サーバーでの再確認はこれからです。`python3 lab.py fire closer_1800 still_3000 turn_1500 --name fix2` → `python3 lab.py aim fix2` → `python3 lab.py compare fixed1 fix2` の手順で確認してください。`still_45deg` はレーダーの視野（約7.5度）外の標的で、Lua では直せない件として残っています。

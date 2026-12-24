@@ -99,7 +99,7 @@ def chain(script1, script2, pos_fn, seconds):
         inn.update(extra)
         o2, _ = tick(rt2, inn)
         o1, _ = tick(rt1, {n: o2[n] for n in range(1, 9)})
-        extra = {26: o1[26], 27: o1[27]}
+        extra = {25: o1[25], 26: o1[26], 27: o1[27]}  # eta/rot/elev feedback to script2, as wired in the micro
         f = max(-0.5, min(0.5, -60 * o2[9]))
         turret += f * 0.25 / 60
         hist.append(dict(t=(tickno + 1) / 60, yaw=turret * 360, vel=(o2[4], o2[5], o2[6]),
@@ -277,6 +277,106 @@ class TestFcsSweep(unittest.TestCase):
         self.assertTrue(finite(out[7]) and finite(out[8]))
         out, _ = tick(rt2, {1: 100, 2: 1000, 3: -28, 18: 0.25, 20: 5, 21: 0})
         self.assertAlmostEqual(out[8], 5.0, delta=1e-6)
+
+
+@unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestTrial2Fixes(unittest.TestCase):
+    """Regressions found by running the previous version on the real
+    server (Enforcer_試験結果2.zip, see trial2-analysis.md): closing
+    targets aimed high, still-target elevation wandered, and a missing
+    target swung the turret to a meaningless angle."""
+
+    def s1(self, px, py, pz, sx=0.0, sy=0.0, sz=0.0):
+        rt = make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+        out = {}
+        for _ in range(3):
+            out, _ = tick(rt, {1: px, 2: py, 3: pz, 4: sx, 5: sy, 6: sz})
+        return out
+
+    def test_closing_target_aims_lower_than_still(self):
+        still = math.degrees(self.s1(0, -28, 1662)[27])
+        closer = math.degrees(self.s1(0, -28, 1662, sz=-11.3)[27])
+        away = math.degrees(self.s1(0, -28, 1662, sz=+11.3)[27])
+        self.assertLess(closer, still)       # was: closer aimed HIGHER (author iteration overshoot)
+        self.assertGreater(away, still)
+        still_far = math.degrees(self.s1(0, -28, 2363)[27])
+        closer_far = math.degrees(self.s1(0, -28, 2363, sz=-11.2)[27])
+        self.assertLess(closer_far, still_far)
+
+    def test_no_target_holds_last_aim(self):
+        rt = make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+        out, _ = tick(rt, {1: 100, 2: -20, 3: 1000})
+        rot, elev, eta = out[26], out[27], out[25]
+        out, _ = tick(rt, {1: 0, 2: 0, 3: 0})   # radar reports own position when nothing is seen
+        self.assertEqual(out[26], rot)
+        self.assertEqual(out[27], elev)
+        self.assertEqual(out[25], eta)
+
+    def test_vertical_velocity_is_damped(self):
+        # A floating target's height only oscillates; extrapolating its
+        # vertical velocity seconds ahead is what made still-target
+        # elevation wander on the real bench.
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                          "base speed input mode": 2}, {"wind correction": True})
+        out = {}
+        for k in range(300):
+            out, _ = tick(rt, {1: 0.0, 2: 1000.0, 3: -28.0 + 2.0 * k / 60, 18: 0.25})
+        self.assertTrue(0.2 < out[5] < 0.6)    # true +2 m/s, reported damped to ~+0.4
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                          "base speed input mode": 2}, {"wind correction": True})
+        for k in range(300):
+            out, _ = tick(rt, {1: 11.3 * k / 60, 2: 1000.0, 3: -28.0, 18: 0.25})
+        self.assertAlmostEqual(out[4], 11.3, delta=1.5)   # horizontal velocity passes through
+
+    def _future_errors(self, h, true_fn, times):
+        errs = []
+        for ts in times:
+            r = h[int(ts * 60)]
+            tof = r["eta"]
+            fx, fy, fz = true_fn(ts + tof)
+            dh = math.hypot(fx, fz); gb = math.radians(r["yaw"])
+            ax, az = math.sin(gb) * dh, math.cos(gb) * dh
+            e = 0.25
+            vx = (true_fn(ts + tof + e)[0] - true_fn(ts + tof - e)[0]) / (2 * e)
+            vz = (true_fn(ts + tof + e)[2] - true_fn(ts + tof - e)[2]) / (2 * e)
+            sp = math.hypot(vx, vz)
+            along = ((ax - fx) * vx + (az - fz) * vz) / sp
+            cross = ((ax - fx) * (-vz) + (az - fz) * vx) / sp
+            errs.append(math.hypot(along, cross))
+        return errs
+
+    def test_still_bobbing_elevation_jitter(self):
+        rng = random.Random(7)
+        def measured(k):
+            t = k / 60
+            return (round((0.25 * math.sin(2 * math.pi * t / 3.1 + 1) + rng.gauss(0, 0.15)) / 0.25) * 0.25,
+                    -28 + round((0.22 * math.sin(2 * math.pi * t / 3.5) + rng.gauss(0, 0.1)) / 0.25) * 0.25,
+                    3000 + round((0.25 * math.sin(2 * math.pi * t / 2.7 + 2) + rng.gauss(0, 0.15)) / 0.25) * 0.25)
+        h = chain(MATH1, MATH2, measured, 30)
+        elevs = [math.degrees(r["elev"]) for r in h[600:]]
+        mean = sum(elevs) / len(elevs)
+        std = (sum((e - mean) ** 2 for e in elevs) / len(elevs)) ** 0.5
+        self.assertLess(std, 0.025)   # real bench v1: ~0.036 deg std, 0.18 deg range
+
+    def test_tight_turn_and_weave_aim(self):
+        R, om = 46.0, 10.3 / 46.0     # bench turn_1500: ~10.3 m/s on a ~46 m circle
+        def true_turn(t):
+            a = om * t + 2.0
+            return (R * math.sin(a), -28.0, 1500 - R * math.cos(a))
+        def weave_pos(t):
+            return (-200 + 8.5 * t + 9 * math.sin(2 * math.pi * t / 10), -28.0,
+                    1500 + 9 * math.sin(2 * math.pi * t / 10 + 1.2))
+        for label, true_fn in [("turn", true_turn), ("weave", weave_pos)]:
+            with self.subTest(manoeuvre=label):
+                rng = random.Random(99)
+                def measured(k, true_fn=true_fn):
+                    x, y, z = true_fn(k / 60)
+                    return (x + rng.gauss(0, 0.15), y + rng.gauss(0, 0.1), z + rng.gauss(0, 0.15))
+                h = chain(MATH1, MATH2, measured, 28)
+                errs = self._future_errors(h, true_fn, range(6, 26, 2))
+                rms = (sum(e * e for e in errs) / len(errs)) ** 0.5
+                self.assertLess(rms, 10.5, f"{label} aim RMS {rms:.1f} m")   # synthetic weave velocity swings harder than the bench helm weave
+                self.assertLess(max(errs), 17.0, f"{label} worst aim error {max(errs):.1f} m")
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")

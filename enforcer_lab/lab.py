@@ -19,6 +19,7 @@ sys.stdout.reconfigure(encoding="utf-8"); TICK = 6
 TRIAL = """
 H,DS,LK=0,0,-99 BOAT=@BOAT@ MOVE="@MOVE@" SEC=@SEC@
 function onVehicleDamaged(v,d,x,y,z) if v==box and d>0 then H=H+1 DS=DS+d say("HIT",K or 0,d,x,y,z) elseif v==gun and d>0 then say("SELF",K or 0,d) end end
+function onVehicleDespawn(v) if v==box and not gone then gone=true say("GONE",K or 0) end end          -- a small boat can go to pieces at one hit
 function step(k)
  if k==0 then server.setWeather(0,0,@SEA@) gun=spawn("gun",matrix.translation(-9000,25,-30000)) end
  if not box then if k%30==0 and ready(gun) or k>1500 then say("LOADED",k,ready(gun) and 1 or 0) box=spawn("target",matrix.multiply(matrix.translation(-9000+@SIDE@,BOAT and 2 or 3,-30000+@AHEAD@),matrix.rotationY(@TURN@))) K0=k end return end
@@ -42,9 +43,11 @@ def table(path, head, rows):
     with open(path, "w", encoding="utf-8-sig", newline="") as f: w = csv.writer(f); w.writerow(head); w.writerows(rows)
 
 
-def count(track, shots, hits):
+def count(track, shots, hits, gone=None):
     """A shell counts when damage comes at the time it should arrive (about 690 m/s); fire on board goes on doing damage and is left out.
-    Returns shells that hit, and of the shots fired while the target was still under way: hits, shots."""
+    Returns shells that hit, and of the shots fired while the target was still under way: hits, shots.
+    gone (seconds, if the target broke up and despawned): that moment counts as the hit, shots at/after it are at nothing and excluded."""
+    if gone is not None: hits = list(hits) + [gone]; shots = [x for x in shots if x < gone]
     if not track: return 0, 0, 0
     speeds = []
     for i, q in enumerate(track):
@@ -69,18 +72,21 @@ def shoot(case, slot, gun, a, out):
     sim.prepare(name, slot, {"gun": gun, "target": target}, lua, vehicle_damage="true", physics_timestep=a.physics); began = time.time()
     rows = sim.run(name, slot, sec * 5 + 150); num = lambda r: [float(x) for x in r[1:]]
     S = [num(r) for r in rows if r[0] == "S"]; shots = [float(r[1]) / 60 for r in rows if r[0] == "SHOT"]; hits = [num(r) for r in rows if r[0] == "HIT"]; track = []
+    gone = next((float(r[1]) / 60 for r in rows if r[0] == "GONE"), None)  # small boat broke up and despawned
+    if gone: shots = [x for x in shots if x < gone]   # shots after that are at nothing (count() also gets `gone` for the hit)
     for r in S:
         t, h, d, px, py, pz, gx, gy, gz, mx, my, mz, am = r; g = math.degrees(math.atan2(mx - gx, mz - gz)); w = math.degrees(math.atan2(px - gx, pz - gz)); e = math.degrees(math.atan2(my - gy, math.hypot(mx - gx, mz - gz)))
         track.append([round(t / 60, 2), px, py, pz, round(math.hypot(px - gx, pz - gz), 1), round(w, 3), round(g, 3), round(e, 3), gx, gy, gz, mx, my, mz, int(am), int(h), d])
+    if gone: track = [r for r in track if r[0] <= gone]  # positions after despawn are meaningless
     table(out / f"{name}_track.csv", ["秒", "標的X", "標的Y", "標的Z", "距離m", "標的の方位(度)", "砲の方位(度)", "砲の上下角(度)", "砲の根元X", "砲の根元Y", "砲の根元Z", "砲口X", "砲口Y", "砲口Z", "装填(1=済)", "損傷の回数", "損傷の累計"], track)
-    ev = [[round(float(r[1]) / 60, 3), {"SHOT": "発射", "HIT": "損傷", "SWITCH": "スイッチ", "LOADED": "砲の読込み", "SELF": "砲の損傷"}.get(r[0], r[0])] + r[2:] for r in rows if r[0] in ("SHOT", "HIT", "SWITCH", "LOADED", "SELF")]
+    ev = [[round(float(r[1]) / 60, 3), {"GONE": "標的が壊れて消えた", "SHOT": "発射", "HIT": "損傷", "SWITCH": "スイッチ", "LOADED": "砲の読込み", "SELF": "砲の損傷"}.get(r[0], r[0])] + r[2:] for r in rows if r[0] in ("GONE", "SHOT", "HIT", "SWITCH", "LOADED", "SELF")]
     table(out / f"{name}_events.csv", ["秒", "出来事", "値1", "値2", "値3", "値4"], ev)
     try: log = (sim.WORK / "sim" / name / "server.log").read_text(errors="replace"); (out / f"{name}_server.log").write_text("\n".join(l for l in log.splitlines() if "Server Config" not in l), encoding="utf-8")
     except OSError: pass
-    shells, moving, under = count(track, shots, [h[0] / 60 for h in hits])
+    shells, moving, under = count(track, shots, [h[0] / 60 for h in hits], gone)
     ok = bool(S) and S[-1][0] >= sec * 60 - 60 and any(r[0] == "LOADED" and float(r[2]) > 0 for r in rows)
     row = dict(name=name, note=case["note"], ok="有効" if ok else "無効", shots=len(shots), shells=shells, moving=f"{moving}/{under}", damage=round(S[-1][2]) if S else 0)
-    print(f"{name:18} {row['ok']}  発射 {row['shots']}  命中した弾 {row['shells']}  うち走っている間 {row['moving']}  損傷 {row['damage']:>7}  （{case['note']}、{time.time()-began:.0f}秒）", flush=True); return row
+    print(f"{name:18} {row['ok']}  発射 {row['shots']}  命中した弾 {row['shells']}  うち走っている間 {row['moving']}  損傷 {row['damage']:>7}{'  壊れて消えた' if gone else ''}  （{case['note']}、{time.time()-began:.0f}秒）", flush=True); return row
 
 
 def fire(a):
@@ -124,47 +130,77 @@ def _numeric_rows(path):
     return out
 
 
+def _shell_height_error(r, fx, fy, fz):
+    """弾が将来位置 (fx,fy,fz) の水平距離まで飛んだときの高さ誤差（m、+は高い）。
+
+    砲口位置 (列11-13) と砲の方位・上下角 (列6・7) から、作者コードの弾道式
+    （初速700m/s、抗力0.06/s、重力30）で計算する。静止標的でも出せるので、
+    近づく標的で仰角が上がりすぎるバグのような「距離方向のずれ」も見える。
+    """
+    mx, my, mz = r[11], r[12], r[13]
+    gb, ge = math.radians(r[6]), math.radians(r[7])
+    if math.hypot(fx - mx, fz - mz) > 0 and abs((math.atan2(fx - mx, fz - mz) - gb + math.pi) % (2 * math.pi) - math.pi) > 0.35:
+        return None   # 砲は標的の方向を向いていない（未捕捉など）: 高さの比較にならない
+    s = (fx - mx) * math.sin(gb) + (fz - mz) * math.cos(gb)   # 砲の向きへの水平射影
+    vh = 700 * math.cos(ge)
+    if s <= 0 or vh <= 0 or 0.06 * s / vh >= 1: return None
+    t = -math.log(1 - 0.06 * s / vh) / 0.06
+    y = my - 30 * t / 0.06 + (30 / 0.06 + 700 * math.sin(ge)) * (1 - math.exp(-0.06 * t)) / 0.06
+    return y - fy
+
+
 def aim(folder, only=None):
     """発射の瞬間に砲がどこを向いていたかと、弾が届く時刻の標的の位置とのずれを出す。
 
     ずれは標的の進む向きに投影したメートル数と、それを速度で割った「リード不足の秒数」。
     リード不足が飛行時間（距離/690秒）と同じくらいなら速度のリードが効いていない。
     0に近いと、届くはずの位置を向いている（残差はレーダーや砲塔の遅れ分）。
+    あわせて弾道計算による高さのずれ（距離方向の誤差）も出す。
+    ずれは記録上の標的の基準点に対して測っている。レーダーが見る点は
+    基準点からずれているため（25m船では進行方向に約7m）、絶対値には
+    その分の偏りがある。同じ試験の版同士の比較で見ること。
     """
     p = Path(folder)
     if not p.exists(): p = ROOT / "results" / folder
     if not p.is_dir(): raise SystemExit(f"{folder} という結果フォルダーはありません")
-    print(f"{'試験':18} {'発射':>4} {'移動中':>5} {'進路方向のずれ':>13} {'リード不足':>10}   （飛行時間は距離/690秒で近似）")
+    print(f"{'試験':18} {'発射':>4} {'移動中':>5} {'進路方向のずれ':>13} {'リード不足':>10} {'高さのずれ':>10}   （飛行時間は距離/690秒で近似）")
     for tf in sorted(p.glob("*_track.csv")):
         case = tf.name[:-len("_track.csv")]
         if only and case != only: continue
         track = [r for r in _numeric_rows(tf) if len(r) >= 14]
-        shots = []
+        shots = []; gone = None
         ef = p / f"{case}_events.csv"
         if ef.is_file():
             with open(ef, encoding="utf-8-sig", newline="") as f:
                 for r in csv.reader(f):
-                    if len(r) >= 2 and r[1] == "発射":
-                        try: shots.append(float(r[0]))
+                    if len(r) >= 2 and r[1] in ("発射", "標的が壊れて消えた"):
+                        try:
+                            if r[1] == "発射": shots.append(float(r[0]))
+                            else: gone = float(r[0])
                         except ValueError: pass
-        alongs = []
+        if gone is not None: shots = [x for x in shots if x < gone]
+        alongs = []; heights = []
         for x in shots:
             if not track: break
             i = min(range(len(track)), key=lambda k: abs(track[k][0] - x))
             a, b = track[max(0, i - 5)], track[min(len(track) - 1, i + 5)]; dt = b[0] - a[0]
             if dt <= 0: continue
-            vx, vz = (b[1] - a[1]) / dt, (b[3] - a[3]) / dt; spd = math.hypot(vx, vz)
+            vx, vy, vz = (b[1] - a[1]) / dt, (b[2] - a[2]) / dt, (b[3] - a[3]) / dt; spd = math.hypot(vx, vz)
+            r = track[i]; gx, gz, px, py, pz = r[8], r[10], r[1], r[2], r[3]
+            tof = r[4] / 690
+            he = _shell_height_error(r, px + vx * tof, py + vy * tof, pz + vz * tof)
+            if he is not None and math.isfinite(he): heights.append(he)
             if spd < 2: continue  # 静止した標的の揺れを移動とみなさない
-            r = track[i]; gx, gz, px, pz = r[8], r[10], r[1], r[3]
-            dh = math.hypot(px - gx, pz - gz); gb = math.radians(r[6]); tof = r[4] / 690
+            dh = math.hypot(px - gx, pz - gz); gb = math.radians(r[6])
             aimx, aimz = gx + math.sin(gb) * dh, gz + math.cos(gb) * dh
             alongs.append((((aimx - (px + vx * tof)) * vx + (aimz - (pz + vz * tof)) * vz) / spd, spd))
+        mean_h = f"{sum(heights) / len(heights):>+9.1f}m" if heights else "        -"
         if alongs:
             mean_m = sum(a for a, _ in alongs) / len(alongs)
             mean_s = sum(a / s for a, s in alongs) / len(alongs)
-            print(f"{case:18} {len(shots):>4} {len(alongs):>5} {mean_m:>+12.1f}m {mean_s:>+9.2f}秒")
+            print(f"{case:18} {len(shots):>4} {len(alongs):>5} {mean_m:>+12.1f}m {mean_s:>+9.2f}秒 {mean_h}")
         else:
-            print(f"{case:18} {len(shots):>4} {0:>5}   （静止か低速）        -")
+            print(f"{case:18} {len(shots):>4} {0:>5}   （静止か低速）        - {mean_h}")
 
 
 def compare(a, b):

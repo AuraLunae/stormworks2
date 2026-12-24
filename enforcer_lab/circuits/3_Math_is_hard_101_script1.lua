@@ -26,11 +26,12 @@ rot=0
 error=0.05
 
 -- Extra lead time (s) added to the shell flight time when predicting where
--- the target will be. The radar/turret loop lags the real target position
--- (measured on the lab bench: roughly 0.2-0.9 s depending on the target),
--- so aiming only at pos+vel*tof still falls astern of a crossing target.
--- 0.4 s is the middle of that range; tune it if your radar lags more/less.
-LEAD_MARGIN=0.4
+-- the target will be. It compensates the lag of the whole loop (radar
+-- position latch + turret servo following a moving aim point). Bench
+-- trials on the real server (see trial2-analysis.md): with 0.4 s the
+-- first shot at a straight crossing boat landed about 0.1-0.2 s of
+-- travel ahead of the boat, so the loop lag is about 0.2-0.3 s in total.
+LEAD_MARGIN=0.3
 
 calType=PN('calc mode')
 windCor=PB('wind correction')
@@ -64,15 +65,23 @@ function onTick()
     if calType == 2 then
 	else
 
-		rot = AT(-posX,posZ)/pi2
-
-		elv,t,success=iterateCor(posX,posY,posZ,speedX,speedY,speedZ)
-		if success then
-			rot = AT(-posX-speedX*(t+LEAD_MARGIN),posZ+speedZ*(t+LEAD_MARGIN))
-			offset=elv
-			eta=t
+		if dist2(posX,posZ)<5 then
+			-- No target: the radar reports the gun's own position
+			-- (distance 0), which after the base subtraction is a
+			-- point a few metres away. Aiming at it swings the
+			-- turret to a meaningless angle, so hold the last aim.
 		else
-			offset=AT(posY,dist2(posX,posZ))
+
+			rot = AT(-posX,posZ)/pi2
+
+			elv,t,success=iterateCor(posX,posY,posZ,speedX,speedY,speedZ)
+			if success then
+				rot = AT(-posX-speedX*(t+LEAD_MARGIN),posZ+speedZ*(t+LEAD_MARGIN))
+				offset=elv
+				eta=t
+			else
+				offset=AT(posY,dist2(posX,posZ))
+			end
 		end
     end
 
@@ -82,31 +91,40 @@ function onTick()
 end
 
 function iterateCor(PX,PY,PZ,SX,SY,SZ)
-	local dist = dist3(PX,PY,PZ)
-	local elv = AT(PY,dist2(PX,PZ))
-	local w,h=dist*C(elv),dist*S(elv)
-
-	local a,t=elv,0
-
-	-- if tType then a=pi2/4-elv end
-
-	for i=1,10 do
-		local vx,vy=vel*C(a),vel*S(a)
-		t=getTime(vx,w)
+	-- Solve for the launch angle that puts the shell through the
+	-- predicted point. The author's iteration returned the first angle
+	-- whose shell height reached the target height, checking the height
+	-- at the *previous* predicted range: for a target closing in range
+	-- that overshoots (the step is computed with the old, larger range
+	-- but checked against the new, shorter one), so the gun aimed high
+	-- for closing targets -- the bench closer_* cases all flew over.
+	-- This is a Newton iteration on getY(a,t)-h instead: each step
+	-- re-predicts the point at the current flight time and corrects the
+	-- angle by the height error divided by d(getY)/da.
+	local a=AT(PY,dist2(PX,PZ))
+	local t=dist3(PX,PY,PZ)/vel
+	local step=1
+	for i=1,15 do
+		local tt=t+LEAD_MARGIN
+		local w=dist2(PX+SX*tt,PZ+SZ*tt)
+		t=getTime(vel*C(a),w)
 		if t>lifeSpan then
 			return a,t,false
 		end
-		y=getY(vy,t)
-		if y>=h-error then
+		tt=t+LEAD_MARGIN
+		local h=PY+SY*tt
+		local y=getY(vel*S(a),t)
+		local dyda=vel*C(a)*(1-m.exp(-drag*t))/drag
+		if dyda<=0 then
+			return a,t,false
+		end
+		step=(h-y)/dyda
+		a=a+step
+		if abs(step)<0.00001 then
 			return a,t,true
 		end
-		
-		dist = dist3(PX+SX*(t+LEAD_MARGIN),PY+SY*(t+LEAD_MARGIN),PZ+SZ*(t+LEAD_MARGIN))
-		elv = AT(PY+SY*(t+LEAD_MARGIN),dist2(PX+SX*(t+LEAD_MARGIN),PZ+SZ*(t+LEAD_MARGIN)))
-		w,h = dist*C(elv),dist*S(elv)
-		a=a+elv-AT(y,w)
 	end
-	return a,t,false
+	return a,t,abs(step)<0.002
 end
 
 function iterate(dist,elv)
