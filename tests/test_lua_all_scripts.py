@@ -465,7 +465,9 @@ class TestTrial4Fixes(unittest.TestCase):
     past 2000 m; (d) sea-state bobbing jittered the aim height
     (sigma 3.7 m) -> smooth the output height; (e) on the rocking
     bench the aim height followed platform pitch at ~25% -> amplify
-    the compensation tilt 1.3x."""
+    the compensation tilt 1.3x. D (trial10): gain reverted to 1.0x
+    for a live A/B comparison (clamp kept); official gain decided
+    by the live result."""
 
     def s1(self, px, py, pz, sx=0.0, sy=0.0, sz=0.0):
         rt = make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
@@ -554,12 +556,15 @@ class TestTrial4Fixes(unittest.TestCase):
         self.assertAlmostEqual(v, -20.0, delta=0.3)
 
     def test_tilt_compensation_gain(self):
+        # D (trial10): gain back to 1.0x for a live A/B comparison
+        # against the 1.3x version (clamp +-0.06 kept both ways); the
+        # live result picks the official gain. 1.3x gave -0.052 here.
         base = {1: 0, 2: 1000, 3: -28, 13: 0, 17: 0, 18: 0.25, 26: 0, 27: 0}
         out = self.s2({**base, 16: 0.0})
         self.assertAlmostEqual(out[10], 0.0, delta=1e-6)   # level: no-op
         out = self.s2({**base, 16: 0.01})                  # 3.6 deg pitch
-        self.assertTrue(-0.058 < out[10] < -0.045,
-                        f"pitch compensation {out[10]:.3f} (1.3x tilt = -0.052 expected)")
+        self.assertTrue(-0.045 < out[10] < -0.035,
+                        f"pitch compensation {out[10]:.3f} (1.0x tilt = -0.040 expected)")
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")

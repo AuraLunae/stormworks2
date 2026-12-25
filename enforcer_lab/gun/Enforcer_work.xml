@@ -401,9 +401,10 @@ tTilt=IN(18)
 dCmp=(fCmp-lCmp+0.75)%1-0.5
 
 phi_Y=fCmp
--- Trial4: compass tilt under-reads (~25% pitch pass-through on the bench):
--- amplify compensation tilt 1.3x, clamped (no-op when level).
-fTilt=clampV(fTilt*1.3,-0.06,0.06) lTilt=clampV(lTilt*1.3,-0.06,0.06)
+-- Trial4: compass tilt under-reads (~25% pitch pass-through): tilt was
+-- amplified 1.3x, clamped (no-op when level). D (trial10): 1.0x for a
+-- live A/B comparison; clamp kept, better gain wins.
+fTilt=clampV(fTilt*1.0,-0.06,0.06) lTilt=clampV(lTilt*1.0,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 
