@@ -526,7 +526,7 @@ class TestTrial6Fixes(unittest.TestCase):
     round 41 it uses the overall rounds 1-41 mean. Unwired, every round
     gets round 1's correction. shotCount is the higher of the Lua edge
     count and IN(9), the persisted count from the in-micro Up/Down
-    Counter (Loaded->NOT->Pulse), which survives save/load while the
+    Counter (Loaded->Pulse falling edge->counter), which survives save/load while the
     Lua variable does not (see trial4-analysis.md)."""
 
     EL = [-0.0203, -0.0117, 0.0569, 0.0030, 0.0571, -0.0121, -0.0024, 0.0544, 0.0210, 0.0038,

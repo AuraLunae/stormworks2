@@ -43,17 +43,19 @@ LEAD_MARGIN=0.3
 -- 7.917 s, and any fixed timer drifts off the true count within a few
 -- rounds -- and a wrong count aims worse than no correction at all.
 -- shotCount is the higher of this Lua edge count and IN(9), the
--- persisted count from the in-micro Up/Down Counter fed by
--- Loaded->NOT->Pulse inside this microcontroller. The counter block
--- survives save/load (measured: 300 -> save/load -> 300 -> +5 pulses
--- -> 305 -> fresh spawn -> 0) while Lua variables reset on load, so
--- after a load IN(9) is ahead and wins; unwired it reads 0 and the
--- edge count stands alone. (The vehicle-level Counter block is a
--- rate integrator, not a pulse counter -- do not substitute it.)
--- The NOT output stays on for the whole ~8 s unloaded interval, so
--- the Pulse block between NOT and the counter is what makes it count
--- once per shot; the spawn-time state (counter must not tick before
--- the first shot) is being verified on the real gun.
+-- persisted count from the in-micro Up/Down Counter (type 37,
+-- increment 1, no clamp) fed by a Pulse block (type 48, m=0:
+-- falling edge) on Loaded inside this microcontroller -- i.e. the
+-- counter ticks exactly when a round leaves, and only then.
+-- Measured on the real gun: 0 before the first shot, 4 after four
+-- shots, 11 after save/load plus seven more; fresh spawn reads 0.
+-- No NOT gate before the Pulse: NOT is on at
+-- spawn, so NOT->Pulse(rising) counts a spurious round and stays
+-- one ahead. Never wire NOT straight to the counter (every tick). (The vehicle-level Counter block is a rate
+-- integrator, not a pulse counter -- do not substitute it; leave
+-- the counter's down/reset inputs unconnected.) IN(9) is the
+-- shots-fired count, so the round about to fire is IN(9)+1. While
+-- IN(9) is unwired it reads 0 and the Lua edge count stands alone.
 -- shotEl/shotAz: measured launch-line offsets from the barrel direction
 -- (degrees; elevation +up, azimuth + toward +x at zero gun azimuth),
 -- by round number since spawn (240 shots from the deviation-check
@@ -98,10 +100,10 @@ function onTick()
 	local loaded=IB(1)
 	if shotPrev and not loaded then shotCount=shotCount+1 end
 	shotPrev=loaded
-	-- Persisted round count from the in-micro Up/Down Counter (see
-	-- the header): it survives save/load, this Lua variable does
-	-- not, so after a load it is ahead and takes over. Unwired, it
-	-- reads 0 and the edge count above stands alone.
+	-- Persisted shots-fired count from the in-micro Up/Down Counter
+	-- (see the header): it survives save/load, this Lua variable
+	-- does not, so after a load it is ahead and takes over. Unwired,
+	-- it reads 0 and the edge count above stands alone.
 	local persisted=m.floor(IN(9))
 	if persisted>shotCount then shotCount=persisted end
 	tType=false
