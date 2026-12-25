@@ -61,7 +61,7 @@ python3 lab.py compare baseline fix1   # 作者のままの結果と比べる
 
 ## 検証状況
 
-- `python3 -m unittest discover -s tests`：68テスト合格（`pip install lupa numpy` が必要）。Lua の全6スクリプトを実際に実行し（構文だけでなく `onTick`/`onDraw` を数千ティック）、砲の2スクリプトを実車配線のとおりにつないだ連鎖シミュレーションで、静止/横切り左右/遠ざかる/斜め/蛇行/旋回/標的ジャンプ/ノイズと、DELTA 信号が1/60でもリードが付くことを確認。fix2〜fix6 の回帰テスト（近づく標的で仰角が下がること、標的なしのとき最後の照準を保持すること、上下速度の減衰、静止標的での仰角のぶれ、半径46m旋回の照準、船が壊れて消えた場合の採点、風補正の縮小とクランプ、横0.8m/高さトリム、出力高さの平滑化、傾き補償ゲイン、fix6撤回＝発数補正が無いことの確認と、走行中の二重引き修正（trial5））も含む。詳細は [`lua-verification.md`](lua-verification.md)、[`trial2-analysis.md`](trial2-analysis.md)、[`trial3-analysis.md`](trial3-analysis.md)、[`trial4-analysis.md`](trial4-analysis.md)。
+- `python3 -m unittest discover -s tests`：70テスト合格（`pip install lupa numpy` が必要）。Lua の全6スクリプトを実際に実行し（構文だけでなく `onTick`/`onDraw` を数千ティック）、砲の2スクリプトを実車配線のとおりにつないだ連鎖シミュレーションで、静止/横切り左右/遠ざかる/斜め/蛇行/旋回/標的ジャンプ/ノイズと、DELTA 信号が1/60でもリードが付くことを確認。fix2〜fix6 の回帰テスト（近づく標的で仰角が下がること、標的なしのとき最後の照準を保持すること、上下速度の減衰、静止標的での仰角のぶれ、半径46m旋回の照準、船が壊れて消えた場合の採点、風補正の縮小とクランプ、横0.8m/高さトリム、出力高さの平滑化、傾き補償ゲイン、fix6撤回＝発数補正が無いことの確認と、走行中の二重引き修正（trial5））も含む。詳細は [`lua-verification.md`](lua-verification.md)、[`trial2-analysis.md`](trial2-analysis.md)、[`trial3-analysis.md`](trial3-analysis.md)、[`trial4-analysis.md`](trial4-analysis.md)。
 - ベースライン記録に対する `lab.py aim` が従来の解析値（cross_1000 約−2.3秒など）を再現し、fix1 の記録に対しては近づく標的で高さのずれ +5〜9m を再現（`still_45deg` は未捕捉として「−」）。
 - ゲーム定義だけを展開した環境で `bench.prepare`（試験用改造）と `analyze.Ship` / `as_vehicle` / `report` の動作を確認。
 - `lab.py build` で `gun/Enforcer_work.xml` を再構築し、unpack 往復で circuits/ と一致することを確認。

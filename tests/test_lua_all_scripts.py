@@ -695,10 +695,12 @@ class TestHandoverC(unittest.TestCase):
 
 
 class TestNextE(unittest.TestCase):
-    """Next-goals E: platform tilt predicted 0.3 s ahead (lightly
-    smoothed rate, alpha=0.12) to cancel the ~0.25 s loop lag that
-    left barrel vertical swing on a rocking barge. Steady or level
-    tilt must behave exactly as before (rate 0)."""
+    """Next-goals E/E2: platform tilt predicted ahead to cancel the
+    ~0.25 s loop lag that left barrel vertical swing on a rocking
+    barge. E used tilt + rate*0.3 (alpha=0.12) and overshot ~25%;
+    E2 (trial12) uses slow-mean + 0.8*(now-mean) + rate*0.25 with
+    rate smoothing alpha=0.3. Steady or level tilt must behave
+    exactly as before (rate 0, fluctuation 0)."""
 
     BASE = {1: 0, 2: 1000, 3: -28, 13: 0, 17: 0, 18: 0.25, 26: 0, 27: 0}
 
@@ -723,8 +725,9 @@ class TestNextE(unittest.TestCase):
         out = {}
         for k in range(301):
             out, _ = tick(rt, {**self.BASE, 16: 0.0001 * k})   # 0.006 turns/s
-        # raw 0.03 turns; predicted 0.03 + 0.006*0.3 -> ON(10) ~ -0.121
-        self.assertAlmostEqual(out[10], -0.1210, delta=0.003)
+        # E2: mean lags the ramp (~0.0074 after 5 s), so used tilt =
+        # mean + 0.8*(raw-mean) + 0.25*rate ~= 0.027 -> ON(10) -0.104
+        self.assertAlmostEqual(out[10], -0.1042, delta=0.003)
 
     def test_sine_pitch_lag_reduced(self):
         # Residual = true tilt minus compensation delayed 0.25 s (the
@@ -740,7 +743,36 @@ class TestNextE(unittest.TestCase):
         d = 15                                            # 0.25 s at 60 Hz
         resid = [th[k] - comp[k - d] for k in range(600, 1200)]
         uncomp = [th[k] - th[k - d] for k in range(600, 1200)]
-        self.assertLess(statistics.pstdev(resid), 0.75 * statistics.pstdev(uncomp))
+        # E (0.3 s, alpha=0.12) measured 0.55; E2 prediction is near-exact here
+        self.assertLess(statistics.pstdev(resid), 0.2 * statistics.pstdev(uncomp))
+
+
+class TestRadarXYZSign(unittest.TestCase):
+    """E2-1 (trial12): Radar-to-XYZ script1 had the left-tilt sign
+    backwards (author bug): correcting a left heel needs
+    left = left*cos + up*sin, but the old code subtracted. It only
+    shows when pitched AND rolled together; the azimuth error then
+    oscillates and looks like target motion. Fix: tiltLeft negated
+    like tiltForward. Sensor orientation unchanged (Lua only)."""
+
+    def test_combined_pitch_roll(self):
+        rt = make(RADAR)
+        # radar 10 deg up / 20 deg yaw, dist 1000 m, heel+pitch both 6 deg
+        out, _ = tick(rt, {1: 10 / 360, 2: -20 / 360, 3: 1000,
+                           4: 0, 5: 0, 6: 6 / 360, 7: 6 / 360, 8: 0, 9: 0, 10: 0})
+        # correct-sign values; wrong sign gives (118.8, 957.5, +361.7)
+        self.assertAlmostEqual(out[4], 359.1, delta=1.5)
+        self.assertAlmostEqual(out[5], 925.2, delta=1.5)
+        self.assertAlmostEqual(out[6], -123.1, delta=1.5)
+
+    def test_level_unchanged(self):
+        rt = make(RADAR)
+        out, _ = tick(rt, {1: 10 / 360, 2: -20 / 360, 3: 1000,
+                           4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0})
+        d = 1000 * math.cos(math.radians(10))
+        self.assertAlmostEqual(out[4], math.sin(math.radians(20)) * d, delta=0.5)
+        self.assertAlmostEqual(out[5], math.cos(math.radians(20)) * d, delta=0.5)
+        self.assertAlmostEqual(out[6], math.sin(math.radians(10)) * 1000, delta=0.5)
 
 
 class TestBuiltXmlScripts(unittest.TestCase):
