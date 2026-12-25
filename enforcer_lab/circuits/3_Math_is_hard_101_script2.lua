@@ -148,12 +148,9 @@ obj.w=-sx*sy*sz+cx*cy*cz
 return obj
 end
 
--- Target velocity in the targetPos frame, estimated from position history.
--- The wired speed signals (IN4/IN5 delta blocks, IN6 open) are per-tick
--- metres with ahead/height swapped, so the lead was ~60x too small; for
--- tsim=0 the estimate below replaces them. 1 s window + EWMA, turn-rate
--- rotation (below), vertical velocity damped (bobbing only). Details and
--- tuning: trial2/3/4-analysis.md.
+-- Target velocity from position history (wired IN4/IN5 deltas are per-tick
+-- metres, ahead/height swapped: ~60x too small as a lead). 1 s window +
+-- EWMA; vertical velocity damped (bobbing only). See trial2/3/4/5 docs.
 VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
 VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
@@ -219,9 +216,8 @@ tTilt=IN(18)
 dCmp=(fCmp-lCmp+0.75)%1-0.5
 
 phi_Y=fCmp
--- Trial4: on the rocking bench the aim height followed platform pitch at
--- ~25% strength (wind 8 m/s regression), so the compass tilt under-reads:
--- amplify the tilt used for compensation by 1.3 (clamped; no-op when level).
+-- Trial4: compass tilt under-reads (~25% pitch pass-through on the bench):
+-- amplify compensation tilt 1.3x, clamped (no-op when level).
 fTilt=clampV(fTilt*1.3,-0.06,0.06) lTilt=clampV(lTilt*1.3,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
@@ -237,12 +233,10 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
--- Turning prediction: rotate velocity by turn rate om=(vx*az-vz*ax)/|v|^2,
--- ahead by estimator lag + half the flight time (trial3; a 0.5*a*t^2 term
--- amplified bobbing). Straight flight (om~0) and still targets unaffected.
+-- B-step1 (trial5): turn-rate rotation OFF (om=0) to test whether it
+-- drives the turret-radar oscillation. Restored damped once diagnosed.
 local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
-local sp2=VEL_X*VEL_X+VEL_Z*VEL_Z local om=0
-if sp2>9 then om=clampV((VEL_X*ACC_Z-VEL_Z*ACC_X)/sp2,-0.5,0.5) end
+local om=0
 local etaIn=clampV(IN(25),0,6) local th=om*(0.7+0.5*(etaIn+0.3))
 local cs,sn=m.cos(th),m.sin(th)
 tSpeed=Vnew(clampV(VEL_X*cs-VEL_Z*sn,-60,60),vyOut,clampV(VEL_X*sn+VEL_Z*cs,-60,60))
@@ -272,10 +266,9 @@ windSpeed=0
 local sw=S(tTilt*pi2)
 if abs(sw)>0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
--- Trial4: measured shell-drift/author-term ratio is 0.18-0.22 at 16 m/s,
--- so apply 0.19 of the wind term. For tsim==0 the velocity estimate is
--- already relative (target minus own ship), so -bSpeed would subtract
--- own speed twice (measured 1.31-1.49x overlead at 43 kt; trial5).
+-- Trial4: measured shell-drift/author-term ratio 0.18-0.22 at 16 m/s -> 0.19.
+-- tsim==0 velocity is already relative, so -bSpeed would subtract own
+-- speed twice (1.31-1.49x overlead at 43 kt; trial5 A).
 local b7,b8=bSpeed.x,bSpeed.z if tsim==0 then b7,b8=0,0 end
 ON(7,0.19*windSpeed*S(windDir*pi2)-b7)
 ON(8,0.19*windSpeed*C(windDir*pi2)-b8)
