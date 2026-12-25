@@ -23,6 +23,7 @@ g=30
 offset=0
 eta=0
 rot=0
+acquired=false
 error=0.05
 
 -- Extra lead time (s) added to the shell flight time when predicting where
@@ -72,25 +73,35 @@ function onTick()
     if calType == 2 then
 	else
 
-		if dist2(posX,posZ)&lt;5 then
-			-- No target: the radar reports the gun's own position
-			-- (distance 0), which after the base subtraction is a
-			-- point a few metres away. Aiming at it swings the
-			-- turret to a meaningless angle, so hold the last aim.
+		local d0=dist2(posX,posZ)
+		if d0&lt;60 or d0&gt;6000 then
+			-- No target: &lt;60 m (radar reports own position at dist 0,
+			-- own-ship parts tens of metres away when switched on
+			-- facing the superstructure -- never aim at those) or
+			-- &gt;6000 m (radar reaches 5000 m max; on the spawn tick the
+			-- target position is still 0,0 while the base position is
+			-- set (~31 km away) -- aiming there set acquired=true
+			-- forever and parked the gun at the azimuth of map
+			-- origin; trial9 C-3). Hold the last aim; before the
+			-- first acquisition hold the turret's current direction
+			-- instead: IN(12) is script2's (compass - turret sensor)
+			-- in radians (trial8 C-2). Elevation level, never down.
+			if not acquired then rot=IN(12) offset=0 end
 		else
+			acquired=true
 			-- Trial4 aim trims (trial4-analysis.md): live fire put the aim a
 			-- constant ~0.8 m to the gunner's right of the target centre
-			-- (median +0.76 m, 197 shots, all ranges; shells follow the barrel
-			-- to ~0.1 m, so the offset is in the aim chain) and ~1.0-1.4 m above
-			-- centre (radar point on the superstructure; shells flew a further
-			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
-			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
-			-- past 2000 m.
-			local dd=dist2(posX,posZ)
+			-- (median +0.76 m, 197 shots; radar/GPS mounting offset, kept).
+			-- Old height drop (0.4 m, +0.3 past 2000 m) removed (F2,
+			-- trial14): its cause was the altimeter 1.25 m below the
+			-- barrel axis, fixed in script2 (F); the +0.3 m also averaged
+			-- the per-shot random deviation, which we never correct.
+			-- Rotate the aim point 0.8 m to the gunner's left at range.
+			local dd=d0
 			local dl=AT(0.8,dd) local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
-			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))
+			local py2=posY
 
 			rot = AT(-px2,pz2)/pi2
 
@@ -121,19 +132,23 @@ function iterateCor(PX,PY,PZ,SX,SY,SZ)
 	-- This is a Newton iteration on getY(a,t)-h instead: each step
 	-- re-predicts the point at the current flight time and corrects the
 	-- angle by the height error divided by d(getY)/da.
+	-- F3 (trial15): the shell leaves the MUZZLE, 5.5 m ahead of the
+	-- pivot axis along the barrel, not the axis. Horizontal distance
+	-- from the GPS origin (1.0 m ahead of the axis) shrinks by
+	-- 5.5*cos(a)-1.0 and the start height rises by 5.5*sin(a).
 	local a=AT(PY,dist2(PX,PZ))
 	local t=dist3(PX,PY,PZ)/vel
 	local step=1
 	for i=1,15 do
 		local tt=t+LEAD_MARGIN
-		local w=dist2(PX+SX*tt,PZ+SZ*tt)
+		local w=dist2(PX+SX*tt,PZ+SZ*tt)-(5.5*C(a)-1)
 		t=getTime(vel*C(a),w)
 		if t&gt;lifeSpan then
 			return a,t,false
 		end
 		tt=t+LEAD_MARGIN
 		local h=PY+SY*tt
-		local y=getY(vel*S(a),t)
+		local y=5.5*S(a)+getY(vel*S(a),t)
 		local dyda=vel*C(a)*(1-m.exp(-drag*t))/drag
 		if dyda&lt;=0 then
 			return a,t,false
@@ -322,16 +337,14 @@ obj.w=-sx*sy*sz+cx*cy*cz
 return obj
 end
 
--- Target velocity from position history (wired IN4/IN5 deltas are per-tick
--- metres, ahead/height swapped: ~60x too small as a lead). 1 s window +
--- EWMA; vertical velocity damped (bobbing only). See trial2/3/4/5 docs.
+-- Target velocity from position history (1 s + EWMA).
 VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
 VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
 VEL_ALPHA=0.08        -- EWMA weight per tick for velocity (~0.2 s lag)
 ACC_ALPHA=0.06        -- EWMA weight per tick for acceleration
-VY_DAMP=0.2           -- vertical velocity is mostly bobbing: trust 20%
-Y_ALPHA=0.02 YSM=0    -- output height smoothing (~0.8 s): sea-bobbing replay cut aim-height RMS a third (trial4)
+VY_DAMP=0             -- vertical velocity unused for prediction (G, trial14)
+Y_ALPHA=0.002 YSM=0   -- target sea-height mean (G, trial14; ~8 s)
 HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0 ACC_X=0 ACC_Z=0 VEL_ON=false ACC_ON=false OMS=0 OMHOLD=0 OMSIGN=true
 
 function clampV(x,lo,hi) if x&lt;lo then return lo elseif x&gt;hi then return hi else return x end end
@@ -371,9 +384,10 @@ function velUpdate(p)
     end
 end
 
+-- F (trial13): altimeter IN(9) sits 1.25 m below the barrel axis.
 function onTick()
 if tpim == 0 then
-targetPos=Vnew(IN(1)-IN(7),IN(3)-IN(9),IN(2)-IN(8))
+targetPos=Vnew(IN(1)-IN(7),IN(3)-IN(9)-1.25,IN(2)-IN(8))
 else
 targetPos=Vnew(IN(1),IN(3),IN(2))
 end
@@ -390,9 +404,14 @@ tTilt=IN(18)
 dCmp=(fCmp-lCmp+0.75)%1-0.5
 
 phi_Y=fCmp
--- Trial4: compass tilt under-reads (~25% pitch pass-through on the bench):
--- amplify compensation tilt 1.3x, clamped (no-op when level).
-fTilt=clampV(fTilt*1.3,-0.06,0.06) lTilt=clampV(lTilt*1.3,-0.06,0.06)
+-- D (trial10): tilt gain 1.0x, clamp +-0.06. E2 (trial12): predict
+-- platform tilt (E overshot ~25%): slow mean (0.002/tick), only the
+-- fluctuating part x0.8 (E3 0.9 reverted, trial14), rate a=0.3.
+if fTiltPr==nil then fTiltPr=fTilt lTiltPr=lTilt fRate=0 lRate=0 fTiltM=fTilt lTiltM=lTilt end
+fRate=fRate+0.3*((fTilt-fTiltPr)*60-fRate) lRate=lRate+0.3*((lTilt-lTiltPr)*60-lRate)
+fTiltPr,lTiltPr=fTilt,lTilt
+fTiltM=fTiltM+0.002*(fTilt-fTiltM) lTiltM=lTiltM+0.002*(lTilt-lTiltM)
+fTilt=clampV(fTiltM+0.8*(fTilt-fTiltM)+fRate*0.25,-0.06,0.06) lTilt=clampV(lTiltM+0.8*(lTilt-lTiltM)+lRate*0.25,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 
@@ -407,10 +426,8 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
--- B-2 (trial5): turn-rate rotation restored damped. Real turns hold
--- one sign (0.21-0.25 rad/s); the false turret-radar oscillation
--- flips sign every ~0.7 s (om=0 removed it, cause confirmed).
--- Smooth om ~1 s; apply only while one sign held &gt;1.5 s over 0.05.
+-- B-2 (trial5): damped turn prediction (real turns hold one sign
+-- 0.21-0.25 rad/s; false oscillation flips ~0.7 s).
 local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
 local sp2=VEL_X*VEL_X+VEL_Z*VEL_Z local omr=0
 if sp2&gt;9 then omr=clampV((VEL_X*ACC_Z-VEL_Z*ACC_X)/sp2,-0.5,0.5) end
@@ -430,7 +447,6 @@ elseif bsim == 2 then
 bSpeed=QMulVec(QConjugate(q),bSpeed)
 end
 
--- (author had `tsim == 1 or 4`, always true in Lua; equality restored)
 if tsim == 1 or tsim == 4 then
 tSpeed=QMulVec(QConjugate(qY),tSpeed)
 elseif tsim == 2 or tsim == 5 then
@@ -448,17 +464,18 @@ windSpeed=0
 local sw=S(tTilt*pi2)
 if abs(sw)&gt;0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
--- Trial4: measured shell-drift/author-term ratio 0.18-0.22 at 16 m/s -&gt; 0.19.
--- tsim==0 velocity is already relative, so -bSpeed would subtract own
--- speed twice (1.31-1.49x overlead at 43 kt; trial5 A).
+-- Trial4: drift/author-term ratio 0.18-0.22 at 16 m/s -&gt; 0.19. tsim==0
+-- velocity already relative: -bSpeed double-subtracts (trial5 A).
 local b7,b8=bSpeed.x,bSpeed.z if tsim==0 then b7,b8=0,0 end
 ON(7,0.19*windSpeed*S(windDir*pi2)-b7)
 ON(8,0.19*windSpeed*C(windDir*pi2)-b8)
 end
 
 ON(1,targetPos.x)
-if not VEL_ON or abs(targetPos.y-YSM)&gt;25 then YSM=targetPos.y else YSM=YSM+Y_ALPHA*(targetPos.y-YSM) end
-ON(2,YSM)
+-- G (trial14): average only IN(3) (~8 s); IN(9) fresh via targetPos.y.
+if YPr==nil then YPr=IN(3) end
+if not VEL_ON or abs(IN(3)-YPr)&gt;25 then YSM=IN(3) else YSM=YSM+Y_ALPHA*(IN(3)-YSM) end
+YPr=IN(3) ON(2,targetPos.y+YSM-IN(3))
 ON(3,targetPos.z)
 ON(4,relativeSpeed.x)
 ON(5,relativeSpeed.y)
@@ -471,6 +488,8 @@ turretE = QtoEulerZXY(turretQ)
 turretRot = ((turretE.y/pi2)+tCmp%1+1.5)%1-0.5
 
 ON(9,turretRot)
+-- C-2 (trial8): current turret direction (rad) for script1's hold.
+ON(12,(((fCmp-tCmp)+0.5)%1-0.5)*pi2)
 ON(10,turretE.x*4/pi2)
 ON(11,turretE.z*4/pi2)
 end"><pos x="-1" y="2"/><in1 component_id="189" node_index="0"/><in2 component_id="0" node_index="0"/><out1/><out2/></object></c><c type="31"><object id="202" i="8"><pos x="0.25" y="1.25"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="31"><object id="203" i="9"><pos x="0.25" y="0.5"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="31"><object id="204" i="3"><pos x="0.25" y="-0.25"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="31"><object id="205" i="4"><pos x="0.25" y="-1"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="31"><object id="206" i="24"><pos x="4.25" y="2.25"/><in1 component_id="191" node_index="0"/><out1/></object></c><c type="31"><object id="207" i="25"><pos x="4.25" y="1.5"/><in1 component_id="191" node_index="0"/><out1/></object></c><c type="31"><object id="208" i="26"><pos x="4.25" y="0.75"/><in1 component_id="191" node_index="0"/><out1/></object></c><c type="33"><object id="212" n="wind correction" on="on" off="off" v="false"><pos x="-4.75" y="-3.75"/><out1/></object></c><c type="33"><object id="213" n="toggle" on="on" off="off" v="false"><pos x="-4.75" y="-4.5"/><out1/></object></c><c type="31"><object id="214" i="6"><pos x="0.25" y="-2.5"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="31"><object id="215" i="7"><pos x="0.25" y="-3.25"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="31"><object id="231" i="5"><pos x="0.25" y="-1.75"/><in1 component_id="201" node_index="0"/><out1/></object></c></components><components_bridge><c type="2"><object id="112"><pos x="-3.5" y="2.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="113"><pos x="-3.5" y="2"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="114"><pos x="-3.5" y="1.75"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="117"><pos x="-3.5" y="1.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="118"><pos x="-3.5" y="1"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="119"><pos x="-3.5" y="0.75"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="123"><pos x="-3.5" y="0.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="124"><pos x="-3.5" y="0"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="125"><pos x="-3.5" y="-0.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="132"><pos x="-3.5" y="-0.75"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="133"><pos x="-3.5" y="-1"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="134"><pos x="-3.5" y="-1.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="141"><pos x="-3.5" y="-1.75"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="142"><pos x="-3.5" y="-2"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="144"><pos x="-3.5" y="-2.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="147"><pos x="-3.5" y="-2.75"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="148"><pos x="-3.5" y="-3"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="149"><pos x="-3.5" y="-3.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="153"><pos x="-3.5" y="-3.5"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="154"><pos x="-3.5" y="-4"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="155"><pos x="-3.5" y="-4.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="2"><object id="159"><pos x="-3.5" y="-4.75"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="3"><object id="170"><pos x="5.5" y="2.25"/><in1 component_id="206" node_index="0"/><out1/></object></c><c type="3"><object id="171"><pos x="5.5" y="1.5"/><in1 component_id="207" node_index="0"/><out1/></object></c><c type="3"><object id="172"><pos x="1.5" y="1.25"/><in1 component_id="202" node_index="0"/><out1/></object></c><c type="3"><object id="173"><pos x="1.5" y="0.5"/><in1 component_id="203" node_index="0"/><out1/></object></c><c type="3"><object id="174"><pos x="5.5" y="0.75"/><in1 component_id="208" node_index="0"/><out1/></object></c><c type="0"><object id="175"><pos x="-1" y="1.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="1"><object id="177"><pos x="5.5" y="-1.5"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="1"><object id="181"><pos x="5.5" y="-2.25"/><in1 component_id="0" node_index="0"/><out1/></object></c><c type="5"><object id="211"><pos x="0.25" y="3"/><in1 component_id="201" node_index="0"/><out1/></object></c><c type="3"><object id="220"><pos x="5.5" y="0"/><in1 component_id="214" node_index="0"/><out1/></object></c><c type="3"><object id="221"><pos x="5.5" y="-0.75"/><in1 component_id="215" node_index="0"/><out1/></object></c><c type="3"><object id="228"><pos x="1.5" y="-0.25"/><in1 component_id="204" node_index="0"/><out1/></object></c><c type="3"><object id="229"><pos x="1.5" y="-1"/><in1 component_id="205" node_index="0"/><out1/></object></c><c type="3"><object id="230"><pos x="1.5" y="-1.75"/><in1 component_id="231" node_index="0"/><out1/></object></c></components_bridge><groups/></group></microprocessor_definition><vp x="-2" y="0" z="138"/><logic_slots><slot editor_connected="0" value="false"/><slot editor_connected="0" value="false"/><slot editor_connected="0" value="false"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0"><value bools="0" 01="0" 02="0" 03="0" 04="0" 05="0" 06="0" 07="0" 08="0" 09="0" 10="0" 11="0" 12="0" 13="0" 14="0" 15="0" 16="0" 17="0" 18="0" 19="0" 20="0" 21="0" 22="0" 23="0" 24="0" 25="0" 26="0" 27="0" 28="0" 29="0" 30="0" 31="0" 32="0"/></slot></logic_slots></o></c><c d="gate_float_switch_input" t="0"><o r="1,0,0,0,1,0,0,0,1" bc="454545FF" ac="454545FF" sc="4" custom_name="" sensitivity="0.2" timer_scalar_1="0.183" timer_scalar_2="0.183" lss_mode="0" func_type="0" property_text=""><vp x="0" y="1" z="142"/><logic_slots><slot editor_connected="1" value="false"/><slot editor_connected="0" value="false"/><slot editor_connected="1" value="0"/><slot editor_connected="1" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="false"/><slot editor_connected="0" value="false"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0"><value bools="0" 01="0" 02="0" 03="0" 04="0" 05="0" 06="0" 07="0" 08="0" 09="0" 10="0" 11="0" 12="0" 13="0" 14="0" 15="0" 16="0" 17="0" 18="0" 19="0" 20="0" 21="0" 22="0" 23="0" 24="0" 25="0" 26="0" 27="0" 28="0" 29="0" 30="0" 31="0" 32="0"/></slot><slot editor_connected="0"><value/></slot><slot editor_connected="0"><value/></slot></logic_slots><property_output_float_val text="0" value="0"/><min_threshold text="0" value="0"/><max_threshold text="0" value="0"/><pid_controller_ki text="1" value="1"/><pid_controller_kp text="1" value="1"/><pid_controller_kd text="1" value="1"/><pid_controller_max_error text="0" value="0"/><exp text="2" value="2"/><min_lever_value text="-1" value="-1"/><max_lever_value text="1" value="1"/><starting_lever_value text="0" value="0"/></o></c><c d="gate_float_switch_input" t="0"><o r="1,0,0,0,1,0,0,0,1" bc="454545FF" ac="454545FF" sc="4" custom_name="" sensitivity="0.2" timer_scalar_1="0.183" timer_scalar_2="0.183" lss_mode="0" func_type="0" property_text=""><vp x="-2" y="1" z="142"/><logic_slots><slot editor_connected="1" value="false"/><slot editor_connected="0" value="false"/><slot editor_connected="1" value="0"/><slot editor_connected="1" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="false"/><slot editor_connected="0" value="false"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0" value="0"/><slot editor_connected="0"><value bools="0" 01="0" 02="0" 03="0" 04="0" 05="0" 06="0" 07="0" 08="0" 09="0" 10="0" 11="0" 12="0" 13="0" 14="0" 15="0" 16="0" 17="0" 18="0" 19="0" 20="0" 21="0" 22="0" 23="0" 24="0" 25="0" 26="0" 27="0" 28="0" 29="0" 30="0" 31="0" 32="0"/></slot><slot editor_connected="0"><value/></slot><slot editor_connected="0"><value/></slot></logic_slots><property_output_float_val text="0" value="0"/><min_threshold text="0" value="0"/><max_threshold text="0" value="0"/><pid_controller_ki text="1" value="1"/><pid_controller_kp text="1" value="1"/><pid_controller_kd text="1" value="1"/><pid_controller_max_error text="0" value="0"/><exp text="2" value="2"/><min_lever_value text="-1" value="-1"/><max_lever_value text="1" value="1"/><starting_lever_value text="0" value="0"/></o></c><c d="microprocessor" t="0"><o r="0,0,-1,0,1,0,1,0,0" bc="454545FF" ac="FFFFFFFF" sc="48,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF,6E6E6EFF,FFFFFFFF" custom_name=""><microprocessor_definition name="Radar to XYZ" description="No description set." hide_in_inventory="false" width="4" length="4" id_counter="115" id_counter_node="26" transform_index="0" sym0="0" sym1="4608" sym2="2560" sym3="1536" sym4="3584" sym5="4611" sym6="4610" sym7="3595" sym8="16" sym9="32" sym10="320" sym11="384" sym12="448" sym13="0" sym14="3584" sym15="3584"><nodes><n id="1" component_id="3" built_slot_index="0"><node orientation="0" label="cX" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="0" y="0" z="0"/></node></n><n id="2" component_id="5" built_slot_index="0"><node orientation="0" label="cY" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="1" y="0" z="0"/></node></n><n id="3" component_id="7" built_slot_index="0"><node orientation="0" label="cZ" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="2" y="0" z="0"/></node></n><n id="4" component_id="9" built_slot_index="0"><node orientation="0" label="RadarPitch" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="0" y="0" z="1"/></node></n><n id="5" component_id="11" built_slot_index="0"><node orientation="0" label="RadarYaw" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="1" y="0" z="1"/></node></n><n id="6" component_id="13" built_slot_index="0"><node orientation="0" label="TiltUpForward" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="2" y="0" z="1"/></node></n><n id="7" component_id="15" built_slot_index="0"><node orientation="0" label="PitchForward" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="0" y="0" z="2"/></node></n><n id="8" component_id="17" built_slot_index="0"><node orientation="0" label="TiltLeft" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="1" y="0" z="2"/></node></n><n id="9" component_id="19" built_slot_index="0"><node orientation="0" label="Compass" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="2" y="0" z="2"/></node></n><n id="10" component_id="21" built_slot_index="0"><node orientation="0" label="RadarDistance to target" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="1" y="0" z="3"/></node></n><n id="16" component_id="44" built_slot_index="0"><node orientation="0" label="XYZ" mode="0" type="5" description="The input signal to be processed." flags="0"><position x="2" y="0" z="3"/></node></n><n id="17" component_id="50" built_slot_index="0"><node orientation="0" label="Switch" mode="1" type="5" description="The input signal to be processed." flags="0"><position x="0" y="0" z="3"/></node></n><n id="18" component_id="47" built_slot_index="0"><node orientation="0" label="Relay" mode="0" type="0" description="The input signal to be processed." flags="0"><position x="3" y="0" z="3"/></node></n><n id="19" component_id="57" built_slot_index="0"><node orientation="0" label="FOV" mode="0" type="1" description="The input signal to be processed." flags="0"><position x="3" y="0" z="2"/></node></n><n id="20" component_id="60" built_slot_index="0"><node orientation="0" label="Keypad Input" mode="1" type="5" description="The input signal to be processed." flags="0"><position x="3" y="0" z="1"/></node></n><n id="21" component_id="63" built_slot_index="0"><node orientation="0" label="Radar Output" mode="0" type="5" description="The input signal to be processed." flags="0"><position x="3" y="0" z="0"/></node></n><n id="22" component_id="102" built_slot_index="0"><node orientation="0" label="Sonar Elevation Angle" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="2" y="0" z="4"/></node></n><n id="23" component_id="103" built_slot_index="0"><node orientation="0" label="Sonar Distance" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="1" y="0" z="4"/></node></n><n id="24" component_id="104" built_slot_index="0"><node orientation="0" label="Sonar Azimuth Angle" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="0" y="0" z="4"/></node></n><n id="25" component_id="107" built_slot_index="0"><node orientation="0" label="Sonar Sig Strength" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="3" y="0" z="4"/></node></n><n id="26" component_id="113" built_slot_index="0"><node orientation="0" label="Sonar Altitude" mode="1" type="1" description="The input signal to be processed." flags="0"><position x="0" y="0" z="5"/></node></n></nodes><group id="0"><pos x="0" y="0"/><data type="-3160941" name="" desc=""><inputs/><outputs/></data><components><c type="56"><object id="1" script="M=math
@@ -488,7 +507,7 @@ function onTick()
 	TargetDistance = input.getNumber(3)
 	yaw = input.getNumber(4) *-1* pi2
 	tiltForward = input.getNumber(5) *-1* pi2
-	tiltLeft = input.getNumber(6) * pi2
+	tiltLeft = input.getNumber(6) *-1* pi2
 	tiltUpForward = input.getNumber(7) * pi2
 	cX = input.getNumber(8)
 	cY = input.getNumber(9)

@@ -13,7 +13,7 @@ function onTick()
 	TargetDistance = input.getNumber(3)
 	yaw = input.getNumber(4) *-1* pi2
 	tiltForward = input.getNumber(5) *-1* pi2
-	tiltLeft = input.getNumber(6) * pi2
+	tiltLeft = input.getNumber(6) *-1* pi2
 	tiltUpForward = input.getNumber(7) * pi2
 	cX = input.getNumber(8)
 	cY = input.getNumber(9)

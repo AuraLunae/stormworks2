@@ -23,6 +23,7 @@ g=30
 offset=0
 eta=0
 rot=0
+acquired=false
 error=0.05
 
 -- Extra lead time (s) added to the shell flight time when predicting where
@@ -72,25 +73,35 @@ function onTick()
     if calType == 2 then
 	else
 
-		if dist2(posX,posZ)<5 then
-			-- No target: the radar reports the gun's own position
-			-- (distance 0), which after the base subtraction is a
-			-- point a few metres away. Aiming at it swings the
-			-- turret to a meaningless angle, so hold the last aim.
+		local d0=dist2(posX,posZ)
+		if d0<60 or d0>6000 then
+			-- No target: <60 m (radar reports own position at dist 0,
+			-- own-ship parts tens of metres away when switched on
+			-- facing the superstructure -- never aim at those) or
+			-- >6000 m (radar reaches 5000 m max; on the spawn tick the
+			-- target position is still 0,0 while the base position is
+			-- set (~31 km away) -- aiming there set acquired=true
+			-- forever and parked the gun at the azimuth of map
+			-- origin; trial9 C-3). Hold the last aim; before the
+			-- first acquisition hold the turret's current direction
+			-- instead: IN(12) is script2's (compass - turret sensor)
+			-- in radians (trial8 C-2). Elevation level, never down.
+			if not acquired then rot=IN(12) offset=0 end
 		else
+			acquired=true
 			-- Trial4 aim trims (trial4-analysis.md): live fire put the aim a
 			-- constant ~0.8 m to the gunner's right of the target centre
-			-- (median +0.76 m, 197 shots, all ranges; shells follow the barrel
-			-- to ~0.1 m, so the offset is in the aim chain) and ~1.0-1.4 m above
-			-- centre (radar point on the superstructure; shells flew a further
-			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
-			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
-			-- past 2000 m.
-			local dd=dist2(posX,posZ)
+			-- (median +0.76 m, 197 shots; radar/GPS mounting offset, kept).
+			-- Old height drop (0.4 m, +0.3 past 2000 m) removed (F2,
+			-- trial14): its cause was the altimeter 1.25 m below the
+			-- barrel axis, fixed in script2 (F); the +0.3 m also averaged
+			-- the per-shot random deviation, which we never correct.
+			-- Rotate the aim point 0.8 m to the gunner's left at range.
+			local dd=d0
 			local dl=AT(0.8,dd) local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
-			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))
+			local py2=posY
 
 			rot = AT(-px2,pz2)/pi2
 
@@ -121,19 +132,23 @@ function iterateCor(PX,PY,PZ,SX,SY,SZ)
 	-- This is a Newton iteration on getY(a,t)-h instead: each step
 	-- re-predicts the point at the current flight time and corrects the
 	-- angle by the height error divided by d(getY)/da.
+	-- F3 (trial15): the shell leaves the MUZZLE, 5.5 m ahead of the
+	-- pivot axis along the barrel, not the axis. Horizontal distance
+	-- from the GPS origin (1.0 m ahead of the axis) shrinks by
+	-- 5.5*cos(a)-1.0 and the start height rises by 5.5*sin(a).
 	local a=AT(PY,dist2(PX,PZ))
 	local t=dist3(PX,PY,PZ)/vel
 	local step=1
 	for i=1,15 do
 		local tt=t+LEAD_MARGIN
-		local w=dist2(PX+SX*tt,PZ+SZ*tt)
+		local w=dist2(PX+SX*tt,PZ+SZ*tt)-(5.5*C(a)-1)
 		t=getTime(vel*C(a),w)
 		if t>lifeSpan then
 			return a,t,false
 		end
 		tt=t+LEAD_MARGIN
 		local h=PY+SY*tt
-		local y=getY(vel*S(a),t)
+		local y=5.5*S(a)+getY(vel*S(a),t)
 		local dyda=vel*C(a)*(1-m.exp(-drag*t))/drag
 		if dyda<=0 then
 			return a,t,false

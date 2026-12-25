@@ -148,16 +148,14 @@ obj.w=-sx*sy*sz+cx*cy*cz
 return obj
 end
 
--- Target velocity from position history (wired IN4/IN5 deltas are per-tick
--- metres, ahead/height swapped: ~60x too small as a lead). 1 s window +
--- EWMA; vertical velocity damped (bobbing only). See trial2/3/4/5 docs.
+-- Target velocity from position history (1 s + EWMA).
 VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
 VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
 VEL_ALPHA=0.08        -- EWMA weight per tick for velocity (~0.2 s lag)
 ACC_ALPHA=0.06        -- EWMA weight per tick for acceleration
-VY_DAMP=0.2           -- vertical velocity is mostly bobbing: trust 20%
-Y_ALPHA=0.02 YSM=0    -- output height smoothing (~0.8 s): sea-bobbing replay cut aim-height RMS a third (trial4)
+VY_DAMP=0             -- vertical velocity unused for prediction (G, trial14)
+Y_ALPHA=0.002 YSM=0   -- target sea-height mean (G, trial14; ~8 s)
 HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0 ACC_X=0 ACC_Z=0 VEL_ON=false ACC_ON=false OMS=0 OMHOLD=0 OMSIGN=true
 
 function clampV(x,lo,hi) if x<lo then return lo elseif x>hi then return hi else return x end end
@@ -197,9 +195,10 @@ function velUpdate(p)
     end
 end
 
+-- F (trial13): altimeter IN(9) sits 1.25 m below the barrel axis.
 function onTick()
 if tpim == 0 then
-targetPos=Vnew(IN(1)-IN(7),IN(3)-IN(9),IN(2)-IN(8))
+targetPos=Vnew(IN(1)-IN(7),IN(3)-IN(9)-1.25,IN(2)-IN(8))
 else
 targetPos=Vnew(IN(1),IN(3),IN(2))
 end
@@ -216,9 +215,14 @@ tTilt=IN(18)
 dCmp=(fCmp-lCmp+0.75)%1-0.5
 
 phi_Y=fCmp
--- Trial4: compass tilt under-reads (~25% pitch pass-through on the bench):
--- amplify compensation tilt 1.3x, clamped (no-op when level).
-fTilt=clampV(fTilt*1.3,-0.06,0.06) lTilt=clampV(lTilt*1.3,-0.06,0.06)
+-- D (trial10): tilt gain 1.0x, clamp +-0.06. E2 (trial12): predict
+-- platform tilt (E overshot ~25%): slow mean (0.002/tick), only the
+-- fluctuating part x0.8 (E3 0.9 reverted, trial14), rate a=0.3.
+if fTiltPr==nil then fTiltPr=fTilt lTiltPr=lTilt fRate=0 lRate=0 fTiltM=fTilt lTiltM=lTilt end
+fRate=fRate+0.3*((fTilt-fTiltPr)*60-fRate) lRate=lRate+0.3*((lTilt-lTiltPr)*60-lRate)
+fTiltPr,lTiltPr=fTilt,lTilt
+fTiltM=fTiltM+0.002*(fTilt-fTiltM) lTiltM=lTiltM+0.002*(lTilt-lTiltM)
+fTilt=clampV(fTiltM+0.8*(fTilt-fTiltM)+fRate*0.25,-0.06,0.06) lTilt=clampV(lTiltM+0.8*(lTilt-lTiltM)+lRate*0.25,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 
@@ -233,10 +237,8 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
--- B-2 (trial5): turn-rate rotation restored damped. Real turns hold
--- one sign (0.21-0.25 rad/s); the false turret-radar oscillation
--- flips sign every ~0.7 s (om=0 removed it, cause confirmed).
--- Smooth om ~1 s; apply only while one sign held >1.5 s over 0.05.
+-- B-2 (trial5): damped turn prediction (real turns hold one sign
+-- 0.21-0.25 rad/s; false oscillation flips ~0.7 s).
 local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
 local sp2=VEL_X*VEL_X+VEL_Z*VEL_Z local omr=0
 if sp2>9 then omr=clampV((VEL_X*ACC_Z-VEL_Z*ACC_X)/sp2,-0.5,0.5) end
@@ -256,7 +258,6 @@ elseif bsim == 2 then
 bSpeed=QMulVec(QConjugate(q),bSpeed)
 end
 
--- (author had `tsim == 1 or 4`, always true in Lua; equality restored)
 if tsim == 1 or tsim == 4 then
 tSpeed=QMulVec(QConjugate(qY),tSpeed)
 elseif tsim == 2 or tsim == 5 then
@@ -274,17 +275,18 @@ windSpeed=0
 local sw=S(tTilt*pi2)
 if abs(sw)>0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
--- Trial4: measured shell-drift/author-term ratio 0.18-0.22 at 16 m/s -> 0.19.
--- tsim==0 velocity is already relative, so -bSpeed would subtract own
--- speed twice (1.31-1.49x overlead at 43 kt; trial5 A).
+-- Trial4: drift/author-term ratio 0.18-0.22 at 16 m/s -> 0.19. tsim==0
+-- velocity already relative: -bSpeed double-subtracts (trial5 A).
 local b7,b8=bSpeed.x,bSpeed.z if tsim==0 then b7,b8=0,0 end
 ON(7,0.19*windSpeed*S(windDir*pi2)-b7)
 ON(8,0.19*windSpeed*C(windDir*pi2)-b8)
 end
 
 ON(1,targetPos.x)
-if not VEL_ON or abs(targetPos.y-YSM)>25 then YSM=targetPos.y else YSM=YSM+Y_ALPHA*(targetPos.y-YSM) end
-ON(2,YSM)
+-- G (trial14): average only IN(3) (~8 s); IN(9) fresh via targetPos.y.
+if YPr==nil then YPr=IN(3) end
+if not VEL_ON or abs(IN(3)-YPr)>25 then YSM=IN(3) else YSM=YSM+Y_ALPHA*(IN(3)-YSM) end
+YPr=IN(3) ON(2,targetPos.y+YSM-IN(3))
 ON(3,targetPos.z)
 ON(4,relativeSpeed.x)
 ON(5,relativeSpeed.y)
@@ -297,6 +299,8 @@ turretE = QtoEulerZXY(turretQ)
 turretRot = ((turretE.y/pi2)+tCmp%1+1.5)%1-0.5
 
 ON(9,turretRot)
+-- C-2 (trial8): current turret direction (rad) for script1's hold.
+ON(12,(((fCmp-tCmp)+0.5)%1-0.5)*pi2)
 ON(10,turretE.x*4/pi2)
 ON(11,turretE.z*4/pi2)
 end
