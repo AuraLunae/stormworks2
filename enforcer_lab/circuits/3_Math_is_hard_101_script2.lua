@@ -148,9 +148,7 @@ obj.w=-sx*sy*sz+cx*cy*cz
 return obj
 end
 
--- Target velocity from position history (wired IN4/IN5 deltas are per-tick
--- metres, ahead/height swapped: ~60x too small as a lead). 1 s window +
--- EWMA; vertical velocity damped (bobbing only). See trial2/3/4/5 docs.
+-- Target velocity from position history (1 s window + EWMA; vertical damped).
 VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
 VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
@@ -216,10 +214,13 @@ tTilt=IN(18)
 dCmp=(fCmp-lCmp+0.75)%1-0.5
 
 phi_Y=fCmp
--- Trial4: compass tilt under-reads (~25% pitch pass-through): tilt was
--- amplified 1.3x, clamped (no-op when level). D (trial10): 1.0x for a
--- live A/B comparison; clamp kept, better gain wins.
-fTilt=clampV(fTilt*1.0,-0.06,0.06) lTilt=clampV(lTilt*1.0,-0.06,0.06)
+-- D (trial10): tilt gain 1.0x, clamp +-0.06. E (next goals): predict
+-- platform tilt 0.3 s ahead (barge lag measured 0.23-0.30 s); rate
+-- lightly smoothed, steady tilt unchanged.
+if fTiltPr==nil then fTiltPr=fTilt lTiltPr=lTilt fRate=0 lRate=0 end
+fRate=fRate+0.12*((fTilt-fTiltPr)*60-fRate) lRate=lRate+0.12*((lTilt-lTiltPr)*60-lRate)
+fTiltPr,lTiltPr=fTilt,lTilt
+fTilt=clampV(fTilt+fRate*0.3,-0.06,0.06) lTilt=clampV(lTilt+lRate*0.3,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 
@@ -274,9 +275,8 @@ windSpeed=0
 local sw=S(tTilt*pi2)
 if abs(sw)>0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
--- Trial4: measured shell-drift/author-term ratio 0.18-0.22 at 16 m/s -> 0.19.
--- tsim==0 velocity is already relative, so -bSpeed would subtract own
--- speed twice (1.31-1.49x overlead at 43 kt; trial5 A).
+-- Trial4: measured drift/author-term ratio 0.18-0.22 at 16 m/s -> 0.19.
+-- tsim==0 velocity already relative: -bSpeed double-subtracts (trial5 A).
 local b7,b8=bSpeed.x,bSpeed.z if tsim==0 then b7,b8=0,0 end
 ON(7,0.19*windSpeed*S(windDir*pi2)-b7)
 ON(8,0.19*windSpeed*C(windDir*pi2)-b8)

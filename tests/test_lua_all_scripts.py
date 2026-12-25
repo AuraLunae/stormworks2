@@ -694,6 +694,55 @@ class TestHandoverC(unittest.TestCase):
         self.assertEqual(out[27], elev)
 
 
+class TestNextE(unittest.TestCase):
+    """Next-goals E: platform tilt predicted 0.3 s ahead (lightly
+    smoothed rate, alpha=0.12) to cancel the ~0.25 s loop lag that
+    left barrel vertical swing on a rocking barge. Steady or level
+    tilt must behave exactly as before (rate 0)."""
+
+    BASE = {1: 0, 2: 1000, 3: -28, 13: 0, 17: 0, 18: 0.25, 26: 0, 27: 0}
+
+    def make2(self):
+        return make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                            "base speed input mode": 2}, {"wind correction": True})
+
+    def test_steady_tilt_unchanged(self):
+        rt = self.make2()
+        out = {}
+        for _ in range(200):
+            out, _ = tick(rt, {**self.BASE, 16: 0.01})
+        self.assertAlmostEqual(out[10], -0.0398, delta=0.002)  # same as pre-E
+
+    def test_first_tick_no_rate_kick(self):
+        rt = self.make2()
+        out, _ = tick(rt, {**self.BASE, 16: 0.03})
+        self.assertAlmostEqual(out[10], -0.1148, delta=0.002)
+
+    def test_ramp_prediction(self):
+        rt = self.make2()
+        out = {}
+        for k in range(301):
+            out, _ = tick(rt, {**self.BASE, 16: 0.0001 * k})   # 0.006 turns/s
+        # raw 0.03 turns; predicted 0.03 + 0.006*0.3 -> ON(10) ~ -0.121
+        self.assertAlmostEqual(out[10], -0.1210, delta=0.003)
+
+    def test_sine_pitch_lag_reduced(self):
+        # Residual = true tilt minus compensation delayed 0.25 s (the
+        # measured loop lag). Prediction must cut it well below the
+        # uncompensated lag residual.
+        import statistics
+        rt = self.make2(); th, comp = [], []
+        for k in range(1200):
+            t = k / 60
+            v = 0.02 * math.sin(2 * math.pi * t / 2.8)   # barge-like pitch
+            out, _ = tick(rt, {**self.BASE, 16: v})
+            th.append(v); comp.append(-out[10] / 4)
+        d = 15                                            # 0.25 s at 60 Hz
+        resid = [th[k] - comp[k - d] for k in range(600, 1200)]
+        uncomp = [th[k] - th[k - d] for k in range(600, 1200)]
+        self.assertLess(statistics.pstdev(resid), 0.75 * statistics.pstdev(uncomp))
+
+
 class TestBuiltXmlScripts(unittest.TestCase):
     def test_scripts_extracted_from_built_vehicle_run(self):
         from core import circuits
