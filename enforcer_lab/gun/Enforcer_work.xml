@@ -42,20 +42,26 @@ LEAD_MARGIN=0.3
 -- so it must not be counted. No timed re-count either: the cycle is
 -- 7.917 s, and any fixed timer drifts off the true count within a few
 -- rounds -- and a wrong count aims worse than no correction at all.
--- The counter resets with the micro at spawn/load; the gun's own
--- numbering does NOT (measured: it survives save/load and ammo
--- reload), so after a load this count lags until it can be persisted
--- in a save-proof component (see trial4-analysis.md).
+-- shotCount is the higher of this Lua edge count and IN(9), the
+-- persisted count from the in-micro Up/Down Counter fed by
+-- Loaded-&gt;NOT-&gt;Pulse inside this microcontroller. The counter block
+-- survives save/load (measured: 300 -&gt; save/load -&gt; 300 -&gt; +5 pulses
+-- -&gt; 305 -&gt; fresh spawn -&gt; 0) while Lua variables reset on load, so
+-- after a load IN(9) is ahead and wins; unwired it reads 0 and the
+-- edge count stands alone. (The vehicle-level Counter block is a
+-- rate integrator, not a pulse counter -- do not substitute it.)
+-- The NOT output stays on for the whole ~8 s unloaded interval, so
+-- the Pulse block between NOT and the counter is what makes it count
+-- once per shot; the spawn-time state (counter must not tick before
+-- the first shot) is being verified on the real gun.
 -- shotEl/shotAz: measured launch-line offsets from the barrel direction
 -- (degrees; elevation +up, azimuth + toward +x at zero gun azimuth),
 -- by round number since spawn (240 shots from the deviation-check
 -- experiments plus 381 trial-4 shots; rounds 27+ rest on single shots).
--- The gun's numbering survives save/load and ammo reload (measured),
--- but this counter resets with the micro -- after a load it is behind
--- by however many rounds were fired before the save, permanently.
--- Persisting the count in a save-proof component is the remaining
--- piece (see trial4-analysis.md); until then this is exact only for a
--- gun that has not been save-loaded since it spawned.
+-- The gun's numbering survives save/load and ammo reload (measured);
+-- IN(9) carries the same number across a load. Until the counter
+-- wiring is in the vehicle file, this is exact only for a gun that
+-- has not been save-loaded since it spawned.
 shotEl={-0.0203,-0.0117,0.0569,0.0030,0.0571,-0.0121,-0.0024,0.0544,0.0210,0.0038,0.0623,0.0079,0.0589,0.0293,0.0416,0.0669,0.0544,0.0594,-0.0142,0.0036,0.0170,0.0580,-0.0220,0.0094,0.0112,0.0469,0.0152,0.0560,-0.0228,-0.0061,0.0138,0.0473,0.0632,0.0621,0.0589,0.0636,0.0030,0.0037,0.0548,-0.0251,0.0108}
 shotAz={0.0316,-0.0001,-0.0333,0.0339,-0.0429,-0.0344,-0.0094,-0.0078,-0.0089,-0.0018,-0.0318,0.0194,0.0341,-0.0093,0.0407,-0.0032,0.0422,-0.0234,0.0321,-0.0239,0.0414,0.0024,0.0103,-0.0353,-0.0377,-0.0267,-0.0215,0.0316,-0.0298,-0.0188,0.0176,0.0025,0.0320,-0.0155,0.0124,0.0299,0.0361,0.0315,0.0211,0.0158,0.0266}
 shotCount=0
@@ -92,6 +98,12 @@ function onTick()
 	local loaded=IB(1)
 	if shotPrev and not loaded then shotCount=shotCount+1 end
 	shotPrev=loaded
+	-- Persisted round count from the in-micro Up/Down Counter (see
+	-- the header): it survives save/load, this Lua variable does
+	-- not, so after a load it is ahead and takes over. Unwired, it
+	-- reads 0 and the edge count above stands alone.
+	local persisted=m.floor(IN(9))
+	if persisted&gt;shotCount then shotCount=persisted end
 	tType=false
 
     if calType == 2 then

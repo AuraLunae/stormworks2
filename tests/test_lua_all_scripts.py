@@ -524,8 +524,10 @@ class TestTrial6Fixes(unittest.TestCase):
     high-trajectory input; the autoloader's FIRE is only a command and
     is never counted) and aims off each round's measured offset; past
     round 41 it uses the overall rounds 1-41 mean. Unwired, every round
-    gets round 1's correction. NOTE: the gun's numbering survives
-    save/load but the Lua counter does not (see trial4-analysis.md)."""
+    gets round 1's correction. shotCount is the higher of the Lua edge
+    count and IN(9), the persisted count from the in-micro Up/Down
+    Counter (Loaded->NOT->Pulse), which survives save/load while the
+    Lua variable does not (see trial4-analysis.md)."""
 
     EL = [-0.0203, -0.0117, 0.0569, 0.0030, 0.0571, -0.0121, -0.0024, 0.0544, 0.0210, 0.0038,
           0.0623, 0.0079, 0.0589, 0.0293, 0.0416, 0.0669, 0.0544, 0.0594, -0.0142, 0.0036,
@@ -539,11 +541,12 @@ class TestTrial6Fixes(unittest.TestCase):
     def rt(self):
         return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
 
-    def aim(self, rt, loaded=False, hold=0, dd=2000.0):
+    def aim(self, rt, loaded=False, hold=0, dd=2000.0, counter=0):
         out = {}
+        nums = {1: 0, 2: -28, 3: dd, 9: counter}  # IN(9) = persisted counter
         for _ in range(hold):
-            out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True})
-        out, _ = tick(rt, {1: 0, 2: -28, 3: dd}, {1: True} if loaded else {})
+            out, _ = tick(rt, nums, {1: True})
+        out, _ = tick(rt, nums, {1: True} if loaded else {})
         return out
 
     def pulse(self, rt):
@@ -551,11 +554,11 @@ class TestTrial6Fixes(unittest.TestCase):
         tick(rt, {1: 0, 2: -28, 3: 2000}, {1: True})
         tick(rt, {1: 0, 2: -28, 3: 2000}, {})
 
-    def expect(self, rt, rnd, dd=2000.0):
+    def expect(self, rt, rnd, dd=2000.0, counter=0):
         # aim for round `rnd` (1-based; >41 -> overall rounds 1-41 mean)
         el = self.EL[rnd - 1] if rnd <= 41 else sum(self.EL) / len(self.EL)
         az = self.AZ[rnd - 1] if rnd <= 41 else sum(self.AZ) / len(self.AZ)
-        out = self.aim(rt, dd=dd)
+        out = self.aim(rt, dd=dd, counter=counter)
         self.assertAlmostEqual(out[26], math.atan2(0.8, dd) + math.radians(az), delta=2e-4)
         py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0) - math.tan(math.radians(el)) * dd
         self.assertAlmostEqual(TestTrial4Fixes.shell_height(out[27], dd), py, delta=0.3)
@@ -588,6 +591,26 @@ class TestTrial6Fixes(unittest.TestCase):
         rt = self.rt()
         for _ in range(45): self.pulse(rt)
         self.expect(rt, 42)
+
+    def test_persisted_counter_after_load(self):
+        # Simulate a save/load: a fresh Lua runtime (variables reset)
+        # whose IN(9) carries the count the in-micro Up/Down Counter
+        # kept across the load. No Loaded edges seen yet, but the aim
+        # must already use round counter+1 -- the whole point of
+        # persisting the count in a component.
+        rt = self.rt()
+        self.expect(rt, 6, counter=5)
+        self.expect(rt, 42, counter=45)
+
+    def test_counter_and_edge_count_take_the_higher(self):
+        # While both are wired they advance together; the max() keeps
+        # the count monotone, so a stale/lower counter value (or an
+        # unwired IN(9) reading 0) never pulls it backwards.
+        rt = self.rt()
+        self.pulse(rt); self.pulse(rt)          # edge count now 2
+        self.expect(rt, 3, counter=2)           # in sync
+        self.expect(rt, 3, counter=0)           # counter lost: edge count stands
+        self.expect(rt, 8, counter=7)           # counter ahead (post-load): wins
 
 
 class TestBuiltXmlScripts(unittest.TestCase):
