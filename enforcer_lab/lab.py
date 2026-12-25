@@ -15,6 +15,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent; ORIGINAL, WORKFILE, CIRCUITS = ROOT / "gun/Enforcer_original.xml", ROOT / "gun/Enforcer_work.xml", ROOT / "circuits"
+
+def wind_off():
+    # FCS "Math is hard 101" component 212 is the wind correction toggle: keep it OFF
+    # (measured drift at 16 m/s is 2.4-3.0 m/1000 m, the correction over-aims far past
+    # that; waves first-shot hits 5/42 on vs 19/42 off -- see trial4-analysis.md).
+    t = WORKFILE.read_text(encoding="utf-8", errors="replace")
+    old = '<object id="212" n="wind correction" on="on" off="off" v="true">'
+    if t.count(old) == 1: WORKFILE.write_text(t.replace(old, old.replace('v="true"', 'v="false"')), encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8"); TICK = 6
 TRIAL = """
 H,DS,LK=0,0,-99 BOAT=@BOAT@ MOVE="@MOVE@" SEC=@SEC@
@@ -100,6 +108,7 @@ def fire(a):
     if a.gun: source = Path(a.gun)
     else:
         source = WORKFILE; changed = circuits.pack(ORIGINAL, CIRCUITS, WORKFILE); print("書き換えた所:", ", ".join(changed) or "なし（作者のまま）")
+        wind_off()
     known = cases(); chosen = list(known.values()) if a.cases == ["all"] else []
     if not chosen:
         for c in a.cases:
@@ -227,7 +236,7 @@ def main():
     else:
         from core import circuits
         if a.do == "unpack": [print(f"{n:36} Lua {l}  計算式 {f}") for n, l, f in circuits.unpack(ORIGINAL, CIRCUITS)]
-        else: print("書き換えた所:", ", ".join(circuits.pack(ORIGINAL, CIRCUITS, WORKFILE)) or "なし（作者のまま）"); print("できました:", WORKFILE)
+        else: print("書き換えた所:", ", ".join(circuits.pack(ORIGINAL, CIRCUITS, WORKFILE)) or "なし（作者のまま）"); wind_off(); print("できました:", WORKFILE)
 
 
 if __name__ == "__main__": main()

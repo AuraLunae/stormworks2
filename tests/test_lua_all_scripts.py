@@ -453,31 +453,28 @@ class TestTrial4Fixes(unittest.TestCase):
         return -30 * t / 0.06 + (30 / 0.06 + 700 * math.sin(offset)) * (1 - math.exp(-0.06 * t)) / 0.06
 
     def test_lateral_trim(self):
-        # dead ahead: aim rotated to the gunner's left of the point by the
-        # 0.8 m aim trim plus the round-1 azimuth correction (+0.0304 deg;
-        # no fire pulse wired in this harness, so the counter stays at
-        # round 1 -- see TestTrial6Fixes)
-        r1 = math.radians(0.0304)
+        # dead ahead: aim rotated to the gunner's left of the point by
+        # the 0.8 m aim trim only (fix6's per-round correction is
+        # withdrawn -- see TestFix6Withdrawn)
         out = self.s1(0, -28, 1000)
-        self.assertAlmostEqual(out[26], math.atan2(0.8, 1000) + r1, delta=2e-4)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 1000), delta=2e-4)
         # off to the side: same rotation applied to the aim point
-        dd = math.hypot(100, 1000); dl = math.atan2(0.8, dd) + r1
+        dd = math.hypot(100, 1000); dl = math.atan2(0.8, dd)
         px2 = 100 * math.cos(dl) - 1000 * math.sin(dl)
         pz2 = 100 * math.sin(dl) + 1000 * math.cos(dl)
         out = self.s1(100, -28, 1000)
         self.assertAlmostEqual(out[26], math.atan2(-px2, pz2), delta=1e-3)
-        # 3000 m: 0.8 m trim (metres) + the same angular round-1 correction
+        # 3000 m: same 0.8 m trim (metres, so a smaller angle)
         out = self.s1(0, -28, 3000)
-        self.assertAlmostEqual(out[26], math.atan2(0.8, 3000) + r1, delta=1e-4)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 3000), delta=1e-4)
 
     def test_height_trim(self):
         # elevation solves for a point below the reported height by the
-        # 0.4 m trim (+0.3 past 2000 m), adjusted by round 1's measured
-        # elevation offset (-0.0219 deg: aim UP by tan(0.0219)*range)
+        # 0.4 m trim (+0.3 past 2000 m) only (fix6 withdrawn)
         out = self.s1(0, -28, 1000)
-        self.assertAlmostEqual(self.shell_height(out[27], 1000), -28 - 0.4 + math.tan(math.radians(0.0219)) * 1000, delta=0.2)
+        self.assertAlmostEqual(self.shell_height(out[27], 1000), -28 - 0.4, delta=0.2)
         out = self.s1(0, -28, 3000)
-        self.assertAlmostEqual(self.shell_height(out[27], 3000), -28 - 0.7 + math.tan(math.radians(0.0219)) * 3000, delta=0.3)
+        self.assertAlmostEqual(self.shell_height(out[27], 3000), -28 - 0.7, delta=0.3)
 
     def test_wind_scaled_and_clamped(self):
         base = {1: 0, 2: 1000, 3: -28, 13: 0, 16: 0, 17: 0, 18: 0.25, 21: 0.25}
@@ -514,104 +511,54 @@ class TestTrial4Fixes(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
-class TestTrial6Fixes(unittest.TestCase):
-    """Shot-number correction (see trial4-analysis.md): the launch-line
-    offset from the barrel direction depends on how many rounds the gun
-    has fired since it spawned (measured on 167 deviation-check shots
-    plus trial 4's 381; residuals after the per-round table are
-    sigma ~0.003-0.005 deg). script1 counts rounds from the falling
-    edges of the gun's Loaded output on IB(1) (the repurposed
-    high-trajectory input; the autoloader's FIRE is only a command and
-    is never counted) and aims off each round's measured offset; past
-    round 41 it uses the overall rounds 1-41 mean. Unwired, every round
-    gets round 1's correction. shotCount is the higher of the Lua edge
-    count and IN(9), the persisted count from the in-micro Up/Down
-    Counter (Loaded->Pulse falling edge->counter), which survives save/load while the
-    Lua variable does not (see trial4-analysis.md)."""
-
-    EL = [-0.0203, -0.0117, 0.0569, 0.0030, 0.0571, -0.0121, -0.0024, 0.0544, 0.0210, 0.0038,
-          0.0623, 0.0079, 0.0589, 0.0293, 0.0416, 0.0669, 0.0544, 0.0594, -0.0142, 0.0036,
-          0.0170, 0.0580, -0.0220, 0.0094, 0.0112, 0.0469, 0.0152, 0.0560, -0.0228, -0.0061,
-          0.0138, 0.0473, 0.0632, 0.0621, 0.0589, 0.0636, 0.0030, 0.0037, 0.0548, -0.0251, 0.0108]
-    AZ = [0.0316, -0.0001, -0.0333, 0.0339, -0.0429, -0.0344, -0.0094, -0.0078, -0.0089, -0.0018,
-          -0.0318, 0.0194, 0.0341, -0.0093, 0.0407, -0.0032, 0.0422, -0.0234, 0.0321, -0.0239,
-          0.0414, 0.0024, 0.0103, -0.0353, -0.0377, -0.0267, -0.0215, 0.0316, -0.0298, -0.0188,
-          0.0176, 0.0025, 0.0320, -0.0155, 0.0124, 0.0299, 0.0361, 0.0315, 0.0211, 0.0158, 0.0266]
+class TestFix6Withdrawn(unittest.TestCase):
+    """fix6 (per-round launch-offset table indexed by shots fired,
+    counted from the gun's Loaded output on IB(1), persisted count
+    on IN(9)) is WITHDRAWN. Measured on v1.15.18: with no correction
+    the mean offset is only ~1.5 m at 2000 m, a count off by one aims
+    worse (~1.8 m), and the count cannot be trusted across save/load
+    or rewiring -- IN(9) also turned out to be taken (turret rotation
+    value) and Loaded is not wired to the FCS. So script1 is back to
+    its fix4 aiming (0.8 m lateral / height trims only): no shot
+    table, no counting, no IN(9), no mean correction. These tests pin
+    that: the aim must not depend on IB(1) pulses or IN(9) at all."""
 
     def rt(self):
         return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
 
-    def aim(self, rt, loaded=False, hold=0, dd=2000.0, counter=0):
-        out = {}
-        nums = {1: 0, 2: -28, 3: dd, 9: counter}  # IN(9) = persisted counter
-        for _ in range(hold):
-            out, _ = tick(rt, nums, {1: True})
-        out, _ = tick(rt, nums, {1: True} if loaded else {})
+    def aim(self, rt, dd=2000.0, counter9=0):
+        out, _ = tick(rt, {1: 0, 2: -28, 3: dd, 9: counter9}, {})
         return out
 
     def pulse(self, rt):
-        # one shot: Loaded high (round chambered), then the fall = fired
         tick(rt, {1: 0, 2: -28, 3: 2000}, {1: True})
         tick(rt, {1: 0, 2: -28, 3: 2000}, {})
 
-    def expect(self, rt, rnd, dd=2000.0, counter=0):
-        # aim for round `rnd` (1-based; >41 -> overall rounds 1-41 mean)
-        el = self.EL[rnd - 1] if rnd <= 41 else sum(self.EL) / len(self.EL)
-        az = self.AZ[rnd - 1] if rnd <= 41 else sum(self.AZ) / len(self.AZ)
-        out = self.aim(rt, dd=dd, counter=counter)
-        self.assertAlmostEqual(out[26], math.atan2(0.8, dd) + math.radians(az), delta=2e-4)
-        py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0) - math.tan(math.radians(el)) * dd
+    def expect_fix4(self, rt, dd=2000.0, counter9=0):
+        out = self.aim(rt, dd=dd, counter9=counter9)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, dd), delta=1e-6)
+        py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0)
         self.assertAlmostEqual(TestTrial4Fixes.shell_height(out[27], dd), py, delta=0.3)
+        return out
 
-    def test_no_wire_keeps_round1(self):
+    def test_aim_is_fix4_trims_only(self):
         rt = self.rt()
-        self.expect(rt, 1)
-        self.expect(rt, 1)  # still round 1 without pulses
+        self.expect_fix4(rt)
+        self.expect_fix4(rt, dd=3000.0)
 
-    def test_counter_advances_per_round(self):
+    def test_no_shot_number_dependence(self):
         rt = self.rt()
-        self.expect(rt, 1)
-        self.pulse(rt); self.expect(rt, 2)
-        self.pulse(rt); self.expect(rt, 3)
-        self.pulse(rt); self.expect(rt, 4)
-        self.pulse(rt); self.expect(rt, 5)
+        base = self.expect_fix4(rt)
+        for _ in range(7): self.pulse(rt)
+        after = self.expect_fix4(rt, counter9=41)
+        self.assertEqual(base[26], after[26])
+        self.assertEqual(base[27], after[27])
 
-    def test_held_loaded_never_recounts(self):
-        # Loaded held high (round chambered, trigger held): no falling
-        # edge, so the count must not advance however long it stays high
-        # -- a timed re-count would drift ahead of the 7.917 s cycle.
-        # The eventual fall counts exactly one round.
+    def test_no_mean_correction_either(self):
+        # The overall rounds 1-41 mean offset (el +0.0253, az +0.0032
+        # deg) must NOT be applied either: exact fix4 aim, tight delta.
         rt = self.rt()
-        out = self.aim(rt, loaded=True, hold=500)
-        self.assertAlmostEqual(out[26], math.atan2(0.8, 2000) + math.radians(self.AZ[0]), delta=2e-4)
-        self.pulse(rt)
-        self.expect(rt, 2)
-
-    def test_beyond_table_uses_overall_mean(self):
-        rt = self.rt()
-        for _ in range(45): self.pulse(rt)
-        self.expect(rt, 42)
-
-    def test_persisted_counter_after_load(self):
-        # Simulate a save/load: a fresh Lua runtime (variables reset)
-        # whose IN(9) carries the count the in-micro Up/Down Counter
-        # kept across the load. No Loaded edges seen yet, but the aim
-        # must already use round counter+1 -- the whole point of
-        # persisting the count in a component.
-        rt = self.rt()
-        self.expect(rt, 6, counter=5)
-        self.expect(rt, 42, counter=45)
-
-    def test_counter_and_edge_count_take_the_higher(self):
-        # While both are wired they advance together; the max() keeps
-        # the count monotone, so a stale/lower counter value (or an
-        # unwired IN(9) reading 0) never pulls it backwards.
-        rt = self.rt()
-        self.pulse(rt); self.pulse(rt)          # edge count now 2
-        self.expect(rt, 3, counter=2)           # in sync
-        self.expect(rt, 3, counter=0)           # counter lost: edge count stands
-        self.expect(rt, 8, counter=7)           # counter ahead (post-load): wins
-
+        self.expect_fix4(rt, counter9=100)
 
 class TestBuiltXmlScripts(unittest.TestCase):
     def test_scripts_extracted_from_built_vehicle_run(self):
