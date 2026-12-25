@@ -23,6 +23,7 @@ g=30
 offset=0
 eta=0
 rot=0
+acquired=false
 error=0.05
 
 -- Extra lead time (s) added to the shell flight time when predicting where
@@ -72,12 +73,19 @@ function onTick()
     if calType == 2 then
 	else
 
-		if dist2(posX,posZ)&lt;5 then
-			-- No target: the radar reports the gun's own position
-			-- (distance 0), which after the base subtraction is a
-			-- point a few metres away. Aiming at it swings the
-			-- turret to a meaningless angle, so hold the last aim.
+		if dist2(posX,posZ)&lt;60 then
+			-- No target (&lt;60 m: radar reports own position at dist 0,
+			-- and own-ship parts can appear tens of metres away when
+			-- switched on facing the superstructure -- never aim at
+			-- those): hold the last aim. Before the first acquisition
+			-- there is no last aim (rot=0 would swing the turret to
+			-- north), so hold the turret's current direction instead:
+			-- IN(9) is script2's turret rotation in turns (0.5 = north
+			-- in this frame), converted to the radians ON(26) uses.
+			-- Elevation goes level, never down at own ship (trial5 C).
+			if not acquired then rot=(IN(9)-0.5)*pi2 offset=0 end
 		else
+			acquired=true
 			-- Trial4 aim trims (trial4-analysis.md): live fire put the aim a
 			-- constant ~0.8 m to the gunner's right of the target centre
 			-- (median +0.76 m, 197 shots, all ranges; shells follow the barrel

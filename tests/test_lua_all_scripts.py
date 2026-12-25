@@ -612,6 +612,47 @@ class TestFix6Withdrawn(unittest.TestCase):
         rt = self.rt()
         self.expect_fix4(rt, counter9=100)
 
+class TestHandoverC(unittest.TestCase):
+    """Handover C (trial5-analysis.md): with Radar targeting switched
+    on and no target seen, the gun must not swing to north (rot=0 and
+    offset=0 are the initial globals) nor depress onto own-ship parts
+    tens of metres away (carrier case: a part 48.2 m away was treated
+    as the target and the gun depressed ~10 deg and fired on it).
+    Before the first acquisition script1 now holds the turret's
+    current direction from IN(9) (script2's turret rotation, turns;
+    0.5 = north) converted to the radians ON(26) uses, with elevation
+    level; the no-target guard widened from <5 m to <60 m."""
+
+    def rt(self):
+        return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+
+    def test_hold_direction_before_first_acquisition(self):
+        rt = self.rt()
+        # turret manually pointed aside (IN(9)=0.25 turns), no echo (<60 m)
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 0, 9: 0.25})
+        self.assertAlmostEqual(out[26], (0.25 - 0.5) * 2 * math.pi, delta=1e-9)
+        self.assertEqual(out[27], 0)   # elevation level, never down
+        # gun moved by hand while still no target: hold follows it
+        out, _ = tick(rt, {1: 10, 2: -28, 3: 10, 9: 0.75})
+        self.assertAlmostEqual(out[26], (0.75 - 0.5) * 2 * math.pi, delta=1e-9)
+        self.assertEqual(out[27], 0)
+
+    def test_own_ship_part_ignored_after_acquisition(self):
+        rt = self.rt()
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 1000, 9: 0.5})   # acquire at 1000 m
+        rot, elev = out[26], out[27]
+        # a part 48 m away (own superstructure): aim must hold, not swing down
+        out, _ = tick(rt, {1: 0, 2: -5, 3: 48, 9: 0.9})
+        self.assertEqual(out[26], rot)
+        self.assertEqual(out[27], elev)
+
+    def test_acquires_normally_after_hold(self):
+        rt = self.rt()
+        tick(rt, {1: 0, 2: -28, 3: 0, 9: 0.25})              # hold phase
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 1000, 9: 0.25})  # target appears
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 1000), delta=2e-4)
+
+
 class TestBuiltXmlScripts(unittest.TestCase):
     def test_scripts_extracted_from_built_vehicle_run(self):
         from core import circuits
