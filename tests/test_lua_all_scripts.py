@@ -523,13 +523,18 @@ class TestTrial6Fixes(unittest.TestCase):
     edges of the gun's Loaded output on IB(1) (the repurposed
     high-trajectory input; the autoloader's FIRE is only a command and
     is never counted) and aims off each round's measured offset; past
-    round 19 it uses the rounds 11-19 mean. Unwired, every round gets
-    round 1's correction."""
+    round 41 it uses the overall rounds 1-41 mean. Unwired, every round
+    gets round 1's correction. NOTE: the gun's numbering survives
+    save/load but the Lua counter does not (see trial4-analysis.md)."""
 
-    EL = [-0.0219, -0.0118, 0.0570, 0.0033, 0.0570, -0.0120, -0.0011, 0.0542, 0.0200, 0.0023,
-          0.0615, 0.0064, 0.0598, 0.0306, 0.0379, 0.0670, 0.0542, 0.0604, -0.0101]
-    AZ = [0.0304, -0.0004, -0.0334, 0.0341, -0.0435, -0.0344, -0.0088, -0.0079, -0.0093, -0.0029,
-          -0.0330, 0.0176, 0.0335, -0.0106, 0.0400, -0.0029, 0.0424, -0.0246, 0.0287]
+    EL = [-0.0203, -0.0117, 0.0569, 0.0030, 0.0571, -0.0121, -0.0024, 0.0544, 0.0210, 0.0038,
+          0.0623, 0.0079, 0.0589, 0.0293, 0.0416, 0.0669, 0.0544, 0.0594, -0.0142, 0.0036,
+          0.0170, 0.0580, -0.0220, 0.0094, 0.0112, 0.0469, 0.0152, 0.0560, -0.0228, -0.0061,
+          0.0138, 0.0473, 0.0632, 0.0621, 0.0589, 0.0636, 0.0030, 0.0037, 0.0548, -0.0251, 0.0108]
+    AZ = [0.0316, -0.0001, -0.0333, 0.0339, -0.0429, -0.0344, -0.0094, -0.0078, -0.0089, -0.0018,
+          -0.0318, 0.0194, 0.0341, -0.0093, 0.0407, -0.0032, 0.0422, -0.0234, 0.0321, -0.0239,
+          0.0414, 0.0024, 0.0103, -0.0353, -0.0377, -0.0267, -0.0215, 0.0316, -0.0298, -0.0188,
+          0.0176, 0.0025, 0.0320, -0.0155, 0.0124, 0.0299, 0.0361, 0.0315, 0.0211, 0.0158, 0.0266]
 
     def rt(self):
         return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
@@ -547,9 +552,9 @@ class TestTrial6Fixes(unittest.TestCase):
         tick(rt, {1: 0, 2: -28, 3: 2000}, {})
 
     def expect(self, rt, rnd, dd=2000.0):
-        # aim for round `rnd` (1-based; >19 -> rounds 11-19 mean)
-        el = self.EL[rnd - 1] if rnd <= 19 else sum(self.EL[10:]) / 9
-        az = self.AZ[rnd - 1] if rnd <= 19 else sum(self.AZ[10:]) / 9
+        # aim for round `rnd` (1-based; >41 -> overall rounds 1-41 mean)
+        el = self.EL[rnd - 1] if rnd <= 41 else sum(self.EL) / len(self.EL)
+        az = self.AZ[rnd - 1] if rnd <= 41 else sum(self.AZ) / len(self.AZ)
         out = self.aim(rt, dd=dd)
         self.assertAlmostEqual(out[26], math.atan2(0.8, dd) + math.radians(az), delta=2e-4)
         py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0) - math.tan(math.radians(el)) * dd
@@ -579,10 +584,10 @@ class TestTrial6Fixes(unittest.TestCase):
         self.pulse(rt)
         self.expect(rt, 2)
 
-    def test_beyond_table_uses_late_mean(self):
+    def test_beyond_table_uses_overall_mean(self):
         rt = self.rt()
-        for _ in range(25): self.pulse(rt)
-        self.expect(rt, 20)
+        for _ in range(45): self.pulse(rt)
+        self.expect(rt, 42)
 
 
 class TestBuiltXmlScripts(unittest.TestCase):

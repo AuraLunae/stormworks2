@@ -42,15 +42,22 @@ LEAD_MARGIN=0.3
 -- so it must not be counted. No timed re-count either: the cycle is
 -- 7.917 s, and any fixed timer drifts off the true count within a few
 -- rounds -- and a wrong count aims worse than no correction at all.
--- The counter resets with the micro at spawn/load; whether the gun's
--- own numbering also resets on save/load and ammo reload is unmeasured
--- (see trial4-analysis.md).
+-- The counter resets with the micro at spawn/load; the gun's own
+-- numbering does NOT (measured: it survives save/load and ammo
+-- reload), so after a load this count lags until it can be persisted
+-- in a save-proof component (see trial4-analysis.md).
 -- shotEl/shotAz: measured launch-line offsets from the barrel direction
 -- (degrees; elevation +up, azimuth + toward +x at zero gun azimuth),
--- by round number since spawn (167 shots from the deviation-check
--- experiments plus 381 trial-4 shots; rounds 11+ rest on 1-2 shots each).
-shotEl={-0.0219,-0.0118,0.0570,0.0033,0.0570,-0.0120,-0.0011,0.0542,0.0200,0.0023,0.0615,0.0064,0.0598,0.0306,0.0379,0.0670,0.0542,0.0604,-0.0101}
-shotAz={0.0304,-0.0004,-0.0334,0.0341,-0.0435,-0.0344,-0.0088,-0.0079,-0.0093,-0.0029,-0.0330,0.0176,0.0335,-0.0106,0.0400,-0.0029,0.0424,-0.0246,0.0287}
+-- by round number since spawn (240 shots from the deviation-check
+-- experiments plus 381 trial-4 shots; rounds 27+ rest on single shots).
+-- The gun's numbering survives save/load and ammo reload (measured),
+-- but this counter resets with the micro -- after a load it is behind
+-- by however many rounds were fired before the save, permanently.
+-- Persisting the count in a save-proof component is the remaining
+-- piece (see trial4-analysis.md); until then this is exact only for a
+-- gun that has not been save-loaded since it spawned.
+shotEl={-0.0203,-0.0117,0.0569,0.0030,0.0571,-0.0121,-0.0024,0.0544,0.0210,0.0038,0.0623,0.0079,0.0589,0.0293,0.0416,0.0669,0.0544,0.0594,-0.0142,0.0036,0.0170,0.0580,-0.0220,0.0094,0.0112,0.0469,0.0152,0.0560,-0.0228,-0.0061,0.0138,0.0473,0.0632,0.0621,0.0589,0.0636,0.0030,0.0037,0.0548,-0.0251,0.0108}
+shotAz={0.0316,-0.0001,-0.0333,0.0339,-0.0429,-0.0344,-0.0094,-0.0078,-0.0089,-0.0018,-0.0318,0.0194,0.0341,-0.0093,0.0407,-0.0032,0.0422,-0.0234,0.0321,-0.0239,0.0414,0.0024,0.0103,-0.0353,-0.0377,-0.0267,-0.0215,0.0316,-0.0298,-0.0188,0.0176,0.0025,0.0320,-0.0155,0.0124,0.0299,0.0361,0.0315,0.0211,0.0158,0.0266}
 shotCount=0
 shotPrev=false
 d2r=pi/180
@@ -106,16 +113,16 @@ function onTick()
 			-- past 2000 m.
 			-- Shot-number correction (fix6, trial4-analysis.md): the
 			-- round about to fire is shotCount+1, so aim off its measured
-			-- launch-line offset (past round 19, unmeasured, use the
-			-- rounds 11-19 mean). Unwired, every round gets round 1's
-			-- correction -- right for the first shot, wrong for rounds
+			-- launch-line offset (past round 41, unmeasured, use the
+			-- overall rounds 1-41 mean). Unwired, every round gets round
+			-- 1's correction -- right for the first shot, wrong for rounds
 			-- 3 and 5, so the Loaded wire matters.
 			local dd=dist2(posX,posZ)
-			local idx=shotCount+1 if idx>20 then idx=20 end
-			local dl=AT(0.8,dd)+(shotAz[idx] or 0.0101)*d2r local cd,sd=C(dl),S(dl)
+			local idx=shotCount+1 if idx>42 then idx=42 end
+			local dl=AT(0.8,dd)+(shotAz[idx] or 0.0032)*d2r local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
-			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))-m.tan((shotEl[idx] or 0.0409)*d2r)*dd
+			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))-m.tan((shotEl[idx] or 0.0253)*d2r)*dd
 
 			rot = AT(-px2,pz2)/pi2
 
