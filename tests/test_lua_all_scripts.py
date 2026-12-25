@@ -619,23 +619,36 @@ class TestHandoverC(unittest.TestCase):
     tens of metres away (carrier case: a part 48.2 m away was treated
     as the target and the gun depressed ~10 deg and fired on it).
     Before the first acquisition script1 now holds the turret's
-    current direction from IN(9) (script2's turret rotation, turns;
-    0.5 = north) converted to the radians ON(26) uses, with elevation
-    level; the no-target guard widened from <5 m to <60 m."""
+    current direction passed from script2 on ON(12)/IN(12)
+    ((compass - turret sensor) wrapped, radians -- C-2; IN(9) turned
+    out to be aim-minus-current error, not the direction), with
+    elevation level; the no-target guard widened from <5 m to <60 m."""
 
     def rt(self):
         return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
 
     def test_hold_direction_before_first_acquisition(self):
+        # C-2 (trial8): the hold comes from IN(12) -- script2's current
+        # turret direction in radians. IN(9) is aim-minus-current error
+        # and must NOT drive the hold (that swung the gun to north).
         rt = self.rt()
-        # turret manually pointed aside (IN(9)=0.25 turns), no echo (<60 m)
-        out, _ = tick(rt, {1: 0, 2: -28, 3: 0, 9: 0.25})
-        self.assertAlmostEqual(out[26], (0.25 - 0.5) * 2 * math.pi, delta=1e-9)
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 0, 9: 0.99, 12: -1.2})
+        self.assertAlmostEqual(out[26], -1.2, delta=1e-9)
         self.assertEqual(out[27], 0)   # elevation level, never down
         # gun moved by hand while still no target: hold follows it
-        out, _ = tick(rt, {1: 10, 2: -28, 3: 10, 9: 0.75})
-        self.assertAlmostEqual(out[26], (0.75 - 0.5) * 2 * math.pi, delta=1e-9)
+        out, _ = tick(rt, {1: 10, 2: -28, 3: 10, 12: 2.0})
+        self.assertAlmostEqual(out[26], 2.0, delta=1e-9)
         self.assertEqual(out[27], 0)
+
+    def test_direction_channel_from_script2(self):
+        # ON(12) = ((fCmp - tCmp) wrapped to [-0.5,0.5) turns) * 2pi,
+        # fCmp = IN(13) compass, tCmp = IN(15) turret rotation sensor.
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                          "base speed input mode": 2}, {"wind correction": True})
+        out, _ = tick(rt, {13: 0.0, 15: 0.25})
+        self.assertAlmostEqual(out[12], -math.pi / 2, delta=1e-9)
+        out, _ = tick(rt, {13: 0.4, 15: -0.4})   # diff 0.8 turns wraps to -0.2
+        self.assertAlmostEqual(out[12], -0.4 * math.pi, delta=1e-9)
 
     def test_own_ship_part_ignored_after_acquisition(self):
         rt = self.rt()

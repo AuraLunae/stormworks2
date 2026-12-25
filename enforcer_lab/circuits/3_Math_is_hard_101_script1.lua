@@ -80,10 +80,10 @@ function onTick()
 			-- those): hold the last aim. Before the first acquisition
 			-- there is no last aim (rot=0 would swing the turret to
 			-- north), so hold the turret's current direction instead:
-			-- IN(9) is script2's turret rotation in turns (0.5 = north
-			-- in this frame), converted to the radians ON(26) uses.
-			-- Elevation goes level, never down at own ship (trial5 C).
-			if not acquired then rot=(IN(9)-0.5)*pi2 offset=0 end
+			-- IN(12) is script2's (compass - turret sensor) in radians
+			-- (trial8 C-2; IN(9) is aim-minus-current error, not the
+			-- direction). Elevation level, never down at own ship.
+			if not acquired then rot=IN(12) offset=0 end
 		else
 			acquired=true
 			-- Trial4 aim trims (trial4-analysis.md): live fire put the aim a

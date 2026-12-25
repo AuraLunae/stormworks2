@@ -233,10 +233,9 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
--- B-2 (trial5): turn-rate rotation restored damped. Real turns hold
--- one sign (0.21-0.25 rad/s); the false turret-radar oscillation
--- flips sign every ~0.7 s (om=0 removed it, cause confirmed).
--- Smooth om ~1 s; apply only while one sign held >1.5 s over 0.05.
+-- B-2 (trial5): damped turn prediction. Real turns hold one sign
+-- (0.21-0.25 rad/s); false oscillation flips every ~0.7 s. Smooth
+-- om ~1 s; apply only while one sign held >1.5 s over 0.05.
 local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
 local sp2=VEL_X*VEL_X+VEL_Z*VEL_Z local omr=0
 if sp2>9 then omr=clampV((VEL_X*ACC_Z-VEL_Z*ACC_X)/sp2,-0.5,0.5) end
@@ -297,6 +296,9 @@ turretE = QtoEulerZXY(turretQ)
 turretRot = ((turretE.y/pi2)+tCmp%1+1.5)%1-0.5
 
 ON(9,turretRot)
+-- C-2 (trial8): current turret direction (rad, wrapped) for script1's
+-- pre-acquisition hold. IN(9)/turretRot is error, not direction.
+ON(12,(((fCmp-tCmp)+0.5)%1-0.5)*pi2)
 ON(10,turretE.x*4/pi2)
 ON(11,turretE.z*4/pi2)
 end
