@@ -272,11 +272,13 @@ windSpeed=0
 local sw=S(tTilt*pi2)
 if abs(sw)>0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
--- Trial4 (16 m/s sea): full correction aimed a median +19 m off target vs
--- +0.8 m with it off; the measured ratio (shell drift / author term) is
--- 0.18-0.22, so apply 0.19 of it (the -bSpeed part stays full).
-ON(7,0.19*windSpeed*S(windDir*pi2)-bSpeed.x)
-ON(8,0.19*windSpeed*C(windDir*pi2)-bSpeed.z)
+-- Trial4: measured shell-drift/author-term ratio is 0.18-0.22 at 16 m/s,
+-- so apply 0.19 of the wind term. For tsim==0 the velocity estimate is
+-- already relative (target minus own ship), so -bSpeed would subtract
+-- own speed twice (measured 1.31-1.49x overlead at 43 kt; trial5).
+local b7,b8=bSpeed.x,bSpeed.z if tsim==0 then b7,b8=0,0 end
+ON(7,0.19*windSpeed*S(windDir*pi2)-b7)
+ON(8,0.19*windSpeed*C(windDir*pi2)-b8)
 end
 
 ON(1,targetPos.x)
