@@ -622,7 +622,11 @@ class TestHandoverC(unittest.TestCase):
     current direction passed from script2 on ON(12)/IN(12)
     ((compass - turret sensor) wrapped, radians -- C-2; IN(9) turned
     out to be aim-minus-current error, not the direction), with
-    elevation level; the no-target guard widened from <5 m to <60 m."""
+    elevation level; the no-target guard widened from <5 m to <60 m. C-3
+    (trial9): >6000 m also counts as no target -- on the spawn tick
+    the target position is still (0,0) while the base position is
+    set, ~31 km away, and aiming there set acquired=true forever,
+    parking the gun at the azimuth of map origin."""
 
     def rt(self):
         return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
@@ -664,6 +668,25 @@ class TestHandoverC(unittest.TestCase):
         tick(rt, {1: 0, 2: -28, 3: 0, 9: 0.25})              # hold phase
         out, _ = tick(rt, {1: 0, 2: -28, 3: 1000, 9: 0.25})  # target appears
         self.assertAlmostEqual(out[26], math.atan2(0.8, 1000), delta=2e-4)
+
+    def test_spawn_tick_far_echo_not_acquired(self):
+        # C-3 (trial9 sec.3 hand check): first tick only, target at
+        # map origin ~31 km away; then no target with IN(12)=-0.827.
+        rt = self.rt()
+        tick(rt, {1: 9000, 3: 30000})
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 2, 12: -0.827})
+        self.assertAlmostEqual(out[26], -0.827, delta=1e-9)  # was -0.0464
+        self.assertEqual(out[27], 0)
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 1000, 12: -0.827})
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 1000), delta=2e-4)
+
+    def test_far_echo_after_acquisition_holds(self):
+        rt = self.rt()
+        out, _ = tick(rt, {1: 0, 2: -28, 3: 1000, 9: 0.5})
+        rot, elev = out[26], out[27]
+        out, _ = tick(rt, {1: 9000, 2: -28, 3: 30000, 12: 2.5})
+        self.assertEqual(out[26], rot)
+        self.assertEqual(out[27], elev)
 
 
 class TestBuiltXmlScripts(unittest.TestCase):

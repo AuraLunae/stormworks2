@@ -73,16 +73,19 @@ function onTick()
     if calType == 2 then
 	else
 
-		if dist2(posX,posZ)&lt;60 then
-			-- No target (&lt;60 m: radar reports own position at dist 0,
-			-- and own-ship parts can appear tens of metres away when
-			-- switched on facing the superstructure -- never aim at
-			-- those): hold the last aim. Before the first acquisition
-			-- there is no last aim (rot=0 would swing the turret to
-			-- north), so hold the turret's current direction instead:
-			-- IN(12) is script2's (compass - turret sensor) in radians
-			-- (trial8 C-2; IN(9) is aim-minus-current error, not the
-			-- direction). Elevation level, never down at own ship.
+		local d0=dist2(posX,posZ)
+		if d0&lt;60 or d0&gt;6000 then
+			-- No target: &lt;60 m (radar reports own position at dist 0,
+			-- own-ship parts tens of metres away when switched on
+			-- facing the superstructure -- never aim at those) or
+			-- &gt;6000 m (radar reaches 5000 m max; on the spawn tick the
+			-- target position is still 0,0 while the base position is
+			-- set (~31 km away) -- aiming there set acquired=true
+			-- forever and parked the gun at the azimuth of map
+			-- origin; trial9 C-3). Hold the last aim; before the
+			-- first acquisition hold the turret's current direction
+			-- instead: IN(12) is script2's (compass - turret sensor)
+			-- in radians (trial8 C-2). Elevation level, never down.
 			if not acquired then rot=IN(12) offset=0 end
 		else
 			acquired=true
@@ -94,7 +97,7 @@ function onTick()
 			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
 			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
 			-- past 2000 m.
-			local dd=dist2(posX,posZ)
+			local dd=d0
 			local dl=AT(0.8,dd) local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
