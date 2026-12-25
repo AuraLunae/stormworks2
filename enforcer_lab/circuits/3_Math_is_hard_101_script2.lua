@@ -195,9 +195,10 @@ function velUpdate(p)
     end
 end
 
+-- F (trial13): altimeter IN(9) sits 1.25 m below the barrel axis.
 function onTick()
 if tpim == 0 then
-targetPos=Vnew(IN(1)-IN(7),IN(3)-IN(9),IN(2)-IN(8))
+targetPos=Vnew(IN(1)-IN(7),IN(3)-IN(9)-1.25,IN(2)-IN(8))
 else
 targetPos=Vnew(IN(1),IN(3),IN(2))
 end
@@ -216,12 +217,12 @@ dCmp=(fCmp-lCmp+0.75)%1-0.5
 phi_Y=fCmp
 -- D (trial10): tilt gain 1.0x, clamp +-0.06. E2 (trial12): predict
 -- platform tilt (E overshot ~25%): slow mean (0.002/tick), only the
--- fluctuating part x0.8, rate ahead 0.25 s smoothed a=0.3.
+-- fluctuating part x0.9 (E3, trial13), rate ahead 0.25 s smoothed a=0.3.
 if fTiltPr==nil then fTiltPr=fTilt lTiltPr=lTilt fRate=0 lRate=0 fTiltM=fTilt lTiltM=lTilt end
 fRate=fRate+0.3*((fTilt-fTiltPr)*60-fRate) lRate=lRate+0.3*((lTilt-lTiltPr)*60-lRate)
 fTiltPr,lTiltPr=fTilt,lTilt
 fTiltM=fTiltM+0.002*(fTilt-fTiltM) lTiltM=lTiltM+0.002*(lTilt-lTiltM)
-fTilt=clampV(fTiltM+0.8*(fTilt-fTiltM)+fRate*0.25,-0.06,0.06) lTilt=clampV(lTiltM+0.8*(lTilt-lTiltM)+lRate*0.25,-0.06,0.06)
+fTilt=clampV(fTiltM+0.9*(fTilt-fTiltM)+fRate*0.25,-0.06,0.06) lTilt=clampV(lTiltM+0.9*(lTilt-lTiltM)+lRate*0.25,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 

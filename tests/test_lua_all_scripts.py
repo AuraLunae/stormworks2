@@ -544,16 +544,18 @@ class TestTrial4Fixes(unittest.TestCase):
         def yin(y):
             out, _ = tick(rt, {1: 0, 2: 1000, 3: y, 13: 0, 16: 0, 17: 0, 18: 0.25})
             return out[2]
-        self.assertEqual(yin(-28.0), -28.0)          # acquire: snap to raw
+        # F (trial13): ON(2) is height above the BARREL axis, so raw
+        # IN(3) values appear shifted by -1.25 m (altimeter offset)
+        self.assertEqual(yin(-28.0), -29.25)         # acquire: snap to raw
         for _ in range(300):
             v = yin(-28.0)
-        self.assertAlmostEqual(v, -28.0, delta=0.01)
+        self.assertAlmostEqual(v, -29.25, delta=0.01)
         for _ in range(30):
             v = yin(-20.0)                            # bobbing step: chase slowly
-        self.assertTrue(-26.5 < v < -22.0, f"smoothed height {v:.1f} after 30 ticks")
+        self.assertTrue(-27.75 < v < -23.25, f"smoothed height {v:.1f} after 30 ticks")
         for _ in range(570):
             v = yin(-20.0)
-        self.assertAlmostEqual(v, -20.0, delta=0.3)
+        self.assertAlmostEqual(v, -21.25, delta=0.3)
 
     def test_tilt_compensation_gain(self):
         # D (trial10): gain back to 1.0x for a live A/B comparison
@@ -725,9 +727,9 @@ class TestNextE(unittest.TestCase):
         out = {}
         for k in range(301):
             out, _ = tick(rt, {**self.BASE, 16: 0.0001 * k})   # 0.006 turns/s
-        # E2: mean lags the ramp (~0.0074 after 5 s), so used tilt =
-        # mean + 0.8*(raw-mean) + 0.25*rate ~= 0.027 -> ON(10) -0.104
-        self.assertAlmostEqual(out[10], -0.1042, delta=0.003)
+        # E3 (0.9 fluct): mean lags the ramp (~0.0074 after 5 s), so
+        # used tilt = mean + 0.9*(raw-mean) + 0.25*rate ~= 0.029 -> -0.112
+        self.assertAlmostEqual(out[10], -0.1122, delta=0.003)
 
     def test_sine_pitch_lag_reduced(self):
         # Residual = true tilt minus compensation delayed 0.25 s (the
@@ -743,8 +745,10 @@ class TestNextE(unittest.TestCase):
         d = 15                                            # 0.25 s at 60 Hz
         resid = [th[k] - comp[k - d] for k in range(600, 1200)]
         uncomp = [th[k] - th[k - d] for k in range(600, 1200)]
-        # E (0.3 s, alpha=0.12) measured 0.55; E2 prediction is near-exact here
-        self.assertLess(statistics.pstdev(resid), 0.2 * statistics.pstdev(uncomp))
+        # E measured 0.55, E2 (0.8) 0.012 on this pure sine; E3 (0.9,
+        # chosen from the recorded barge motion) 0.17 here -- all well
+        # below the uncompensated lag residual
+        self.assertLess(statistics.pstdev(resid), 0.3 * statistics.pstdev(uncomp))
 
 
 class TestRadarXYZSign(unittest.TestCase):
