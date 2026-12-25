@@ -315,16 +315,16 @@ class TestTrial2Fixes(unittest.TestCase):
         self.assertEqual(out[27], elev)
         self.assertEqual(out[25], eta)
 
-    def test_vertical_velocity_is_damped(self):
-        # A floating target's height only oscillates; extrapolating its
-        # vertical velocity seconds ahead is what made still-target
-        # elevation wander on the real bench.
+    def test_vertical_velocity_unused(self):
+        # G (trial14): vertical velocity is not used for prediction at
+        # all (was damped to 20%). Sea-height bobbing is handled by the
+        # ~8 s mean of IN(3) instead.
         rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
                           "base speed input mode": 2}, {"wind correction": True})
         out = {}
         for k in range(300):
             out, _ = tick(rt, {1: 0.0, 2: 1000.0, 3: -28.0 + 2.0 * k / 60, 18: 0.25})
-        self.assertTrue(0.2 < out[5] < 0.6)    # true +2 m/s, reported damped to ~+0.4
+        self.assertEqual(out[5], 0.0)          # true +2 m/s, reported as 0
         rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
                           "base speed input mode": 2}, {"wind correction": True})
         for k in range(300):
@@ -505,13 +505,16 @@ class TestTrial4Fixes(unittest.TestCase):
         out = self.s1(0, -28, 3000)
         self.assertAlmostEqual(out[26], math.atan2(0.8, 3000), delta=1e-4)
 
-    def test_height_trim(self):
-        # elevation solves for a point below the reported height by the
-        # 0.4 m trim (+0.3 past 2000 m) only (fix6 withdrawn)
+    def test_height_no_trim(self):
+        # F2 (trial14): the old 0.4 m (+0.3 past 2000 m) height drop is
+        # gone -- its cause (altimeter 1.25 m below the barrel axis) is
+        # fixed in script2 (F), and the +0.3 averaged per-shot random
+        # deviation, which we do not correct. Elevation now solves for
+        # the reported height itself (lateral 0.8 m trim kept).
         out = self.s1(0, -28, 1000)
-        self.assertAlmostEqual(self.shell_height(out[27], 1000), -28 - 0.4, delta=0.2)
+        self.assertAlmostEqual(self.shell_height(out[27], 1000), -28.0, delta=0.2)
         out = self.s1(0, -28, 3000)
-        self.assertAlmostEqual(self.shell_height(out[27], 3000), -28 - 0.7, delta=0.3)
+        self.assertAlmostEqual(self.shell_height(out[27], 3000), -28.0, delta=0.3)
 
     def test_wind_scaled_and_clamped(self):
         base = {1: 0, 2: 1000, 3: -28, 13: 0, 16: 0, 17: 0, 18: 0.25, 21: 0.25}
@@ -539,23 +542,28 @@ class TestTrial4Fixes(unittest.TestCase):
         self.assertAlmostEqual(out[7], 0.19 * 16 - 20, delta=1e-6)
 
     def test_height_output_smoothing(self):
+        # G (trial14): ON(2) averages only the target sea height IN(3)
+        # (~8 s, Y_ALPHA=0.002); the gun's own height IN(9) is subtracted
+        # fresh every tick (oscillating platform must not be averaged
+        # away), and a >25 m jump in IN(3) (target switch) snaps the
+        # mean. Values include the F barrel-axis offset (-1.25 m).
         rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
                           "base speed input mode": 2})
-        def yin(y):
-            out, _ = tick(rt, {1: 0, 2: 1000, 3: y, 13: 0, 16: 0, 17: 0, 18: 0.25})
-            return out[2]
-        # F (trial13): ON(2) is height above the BARREL axis, so raw
-        # IN(3) values appear shifted by -1.25 m (altimeter offset)
-        self.assertEqual(yin(-28.0), -29.25)         # acquire: snap to raw
-        for _ in range(300):
-            v = yin(-28.0)
-        self.assertAlmostEqual(v, -29.25, delta=0.01)
-        for _ in range(30):
-            v = yin(-20.0)                            # bobbing step: chase slowly
-        self.assertTrue(-27.75 < v < -23.25, f"smoothed height {v:.1f} after 30 ticks")
-        for _ in range(570):
-            v = yin(-20.0)
-        self.assertAlmostEqual(v, -21.25, delta=0.3)
+        out = {}
+        for k in range(400):    # moving in x: velocity unlocks after 30 ticks
+            out, _ = tick(rt, {1: 11.3 * k / 60, 2: 1000, 3: -28.0, 9: 0,
+                               13: 0, 16: 0, 17: 0, 18: 0.25})
+        self.assertAlmostEqual(out[2], -29.25, delta=0.01)
+        for k in range(30):     # sea-height step: the 8 s mean chases slowly
+            out, _ = tick(rt, {1: 11.3 * (400 + k) / 60, 2: 1000, 3: -20.0, 9: 0,
+                               13: 0, 16: 0, 17: 0, 18: 0.25})
+        self.assertTrue(-29.2 < out[2] < -28.4, f"8s-mean height {out[2]:.2f} after step")
+        out, _ = tick(rt, {1: 11.3 * 430 / 60, 2: 1000, 3: -20.0, 9: 5.0,
+                           13: 0, 16: 0, 17: 0, 18: 0.25})
+        self.assertTrue(out[2] < -33.0, f"gun height not subtracted fresh: {out[2]:.2f}")
+        out, _ = tick(rt, {1: 11.3 * 431 / 60, 2: 1000, 3: 10.0, 9: 5.0,
+                           13: 0, 16: 0, 17: 0, 18: 0.25})
+        self.assertAlmostEqual(out[2], 3.75, delta=0.01)   # jump: mean snapped
 
     def test_tilt_compensation_gain(self):
         # D (trial10): gain back to 1.0x for a live A/B comparison
@@ -596,7 +604,7 @@ class TestFix6Withdrawn(unittest.TestCase):
     def expect_fix4(self, rt, dd=2000.0, counter9=0):
         out = self.aim(rt, dd=dd, counter9=counter9)
         self.assertAlmostEqual(out[26], math.atan2(0.8, dd), delta=1e-6)
-        py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0)
+        py = -28.0   # F2 (trial14): no height trim in script1 any more
         self.assertAlmostEqual(TestTrial4Fixes.shell_height(out[27], dd), py, delta=0.3)
         return out
 
@@ -727,9 +735,9 @@ class TestNextE(unittest.TestCase):
         out = {}
         for k in range(301):
             out, _ = tick(rt, {**self.BASE, 16: 0.0001 * k})   # 0.006 turns/s
-        # E3 (0.9 fluct): mean lags the ramp (~0.0074 after 5 s), so
-        # used tilt = mean + 0.9*(raw-mean) + 0.25*rate ~= 0.029 -> -0.112
-        self.assertAlmostEqual(out[10], -0.1122, delta=0.003)
+        # E2 (0.8 fluct; E3 0.9 reverted, trial14): mean lags the ramp
+        # (~0.0074 after 5 s): used = mean + 0.8*(raw-mean) + 0.25*rate
+        self.assertAlmostEqual(out[10], -0.1042, delta=0.003)
 
     def test_sine_pitch_lag_reduced(self):
         # Residual = true tilt minus compensation delayed 0.25 s (the
@@ -745,10 +753,9 @@ class TestNextE(unittest.TestCase):
         d = 15                                            # 0.25 s at 60 Hz
         resid = [th[k] - comp[k - d] for k in range(600, 1200)]
         uncomp = [th[k] - th[k - d] for k in range(600, 1200)]
-        # E measured 0.55, E2 (0.8) 0.012 on this pure sine; E3 (0.9,
-        # chosen from the recorded barge motion) 0.17 here -- all well
-        # below the uncompensated lag residual
-        self.assertLess(statistics.pstdev(resid), 0.3 * statistics.pstdev(uncomp))
+        # E measured 0.55 here; E2/E3-reverted (0.8) 0.012 -- near-exact
+        # on this pure sine (recorded barge motion: factor 0.8 chosen)
+        self.assertLess(statistics.pstdev(resid), 0.2 * statistics.pstdev(uncomp))
 
 
 class TestRadarXYZSign(unittest.TestCase):

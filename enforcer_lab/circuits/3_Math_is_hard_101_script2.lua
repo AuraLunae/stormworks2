@@ -148,14 +148,14 @@ obj.w=-sx*sy*sz+cx*cy*cz
 return obj
 end
 
--- Target velocity from position history (1 s window + EWMA; vertical damped).
+-- Target velocity from position history (1 s + EWMA).
 VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
 VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
 VEL_ALPHA=0.08        -- EWMA weight per tick for velocity (~0.2 s lag)
 ACC_ALPHA=0.06        -- EWMA weight per tick for acceleration
-VY_DAMP=0.2           -- vertical velocity is mostly bobbing: trust 20%
-Y_ALPHA=0.02 YSM=0    -- output height smoothing (~0.8 s; trial4)
+VY_DAMP=0             -- vertical velocity unused for prediction (G, trial14)
+Y_ALPHA=0.002 YSM=0   -- target sea-height mean (G, trial14; ~8 s)
 HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0 ACC_X=0 ACC_Z=0 VEL_ON=false ACC_ON=false OMS=0 OMHOLD=0 OMSIGN=true
 
 function clampV(x,lo,hi) if x<lo then return lo elseif x>hi then return hi else return x end end
@@ -217,12 +217,12 @@ dCmp=(fCmp-lCmp+0.75)%1-0.5
 phi_Y=fCmp
 -- D (trial10): tilt gain 1.0x, clamp +-0.06. E2 (trial12): predict
 -- platform tilt (E overshot ~25%): slow mean (0.002/tick), only the
--- fluctuating part x0.9 (E3, trial13), rate ahead 0.25 s smoothed a=0.3.
+-- fluctuating part x0.8 (E3 0.9 reverted, trial14), rate a=0.3.
 if fTiltPr==nil then fTiltPr=fTilt lTiltPr=lTilt fRate=0 lRate=0 fTiltM=fTilt lTiltM=lTilt end
 fRate=fRate+0.3*((fTilt-fTiltPr)*60-fRate) lRate=lRate+0.3*((lTilt-lTiltPr)*60-lRate)
 fTiltPr,lTiltPr=fTilt,lTilt
 fTiltM=fTiltM+0.002*(fTilt-fTiltM) lTiltM=lTiltM+0.002*(lTilt-lTiltM)
-fTilt=clampV(fTiltM+0.9*(fTilt-fTiltM)+fRate*0.25,-0.06,0.06) lTilt=clampV(lTiltM+0.9*(lTilt-lTiltM)+lRate*0.25,-0.06,0.06)
+fTilt=clampV(fTiltM+0.8*(fTilt-fTiltM)+fRate*0.25,-0.06,0.06) lTilt=clampV(lTiltM+0.8*(lTilt-lTiltM)+lRate*0.25,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 
@@ -283,8 +283,10 @@ ON(8,0.19*windSpeed*C(windDir*pi2)-b8)
 end
 
 ON(1,targetPos.x)
-if not VEL_ON or abs(targetPos.y-YSM)>25 then YSM=targetPos.y else YSM=YSM+Y_ALPHA*(targetPos.y-YSM) end
-ON(2,YSM)
+-- G (trial14): average only IN(3) (~8 s); IN(9) fresh via targetPos.y.
+if YPr==nil then YPr=IN(3) end
+if not VEL_ON or abs(IN(3)-YPr)>25 then YSM=IN(3) else YSM=YSM+Y_ALPHA*(IN(3)-YSM) end
+YPr=IN(3) ON(2,targetPos.y+YSM-IN(3))
 ON(3,targetPos.z)
 ON(4,relativeSpeed.x)
 ON(5,relativeSpeed.y)
@@ -297,8 +299,7 @@ turretE = QtoEulerZXY(turretQ)
 turretRot = ((turretE.y/pi2)+tCmp%1+1.5)%1-0.5
 
 ON(9,turretRot)
--- C-2 (trial8): current turret direction (rad, wrapped) for script1's
--- pre-acquisition hold. IN(9)/turretRot is error, not direction.
+-- C-2 (trial8): current turret direction (rad) for script1's hold.
 ON(12,(((fCmp-tCmp)+0.5)%1-0.5)*pi2)
 ON(10,turretE.x*4/pi2)
 ON(11,turretE.z*4/pi2)

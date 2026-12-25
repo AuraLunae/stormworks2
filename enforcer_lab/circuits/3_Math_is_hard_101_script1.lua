@@ -91,17 +91,17 @@ function onTick()
 			acquired=true
 			-- Trial4 aim trims (trial4-analysis.md): live fire put the aim a
 			-- constant ~0.8 m to the gunner's right of the target centre
-			-- (median +0.76 m, 197 shots, all ranges; shells follow the barrel
-			-- to ~0.1 m, so the offset is in the aim chain) and ~1.0-1.4 m above
-			-- centre (radar point on the superstructure; shells flew a further
-			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
-			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
-			-- past 2000 m.
+			-- (median +0.76 m, 197 shots; radar/GPS mounting offset, kept).
+			-- Old height drop (0.4 m, +0.3 past 2000 m) removed (F2,
+			-- trial14): its cause was the altimeter 1.25 m below the
+			-- barrel axis, fixed in script2 (F); the +0.3 m also averaged
+			-- the per-shot random deviation, which we never correct.
+			-- Rotate the aim point 0.8 m to the gunner's left at range.
 			local dd=d0
 			local dl=AT(0.8,dd) local cd,sd=C(dl),S(dl)
 			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
 			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
-			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))
+			local py2=posY
 
 			rot = AT(-px2,pz2)/pi2
 
