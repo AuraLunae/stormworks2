@@ -485,9 +485,14 @@ class TestTrial4Fixes(unittest.TestCase):
     @staticmethod
     def shell_height(offset, dist):
         # script1's ballistic model (weapon 6: 700 m/s, drag 0.06/s, g 30)
+        # with the F3 muzzle origin: shell leaves 5.5 m ahead of the pivot
+        # along the barrel; dist is measured from the GPS origin (1.0 m
+        # ahead of the pivot). Returns height above the pivot axis when
+        # the shell reaches the target plane.
         vh = 700 * math.cos(offset)
-        t = -math.log(1 - 0.06 * dist / vh) / 0.06
-        return -30 * t / 0.06 + (30 / 0.06 + 700 * math.sin(offset)) * (1 - math.exp(-0.06 * t)) / 0.06
+        w = dist - (5.5 * math.cos(offset) - 1.0)
+        t = -math.log(1 - 0.06 * w / vh) / 0.06
+        return 5.5 * math.sin(offset) - 30 * t / 0.06 + (30 / 0.06 + 700 * math.sin(offset)) * (1 - math.exp(-0.06 * t)) / 0.06
 
     def test_lateral_trim(self):
         # dead ahead: aim rotated to the gunner's left of the point by
@@ -504,6 +509,18 @@ class TestTrial4Fixes(unittest.TestCase):
         # 3000 m: same 0.8 m trim (metres, so a smaller angle)
         out = self.s1(0, -28, 3000)
         self.assertAlmostEqual(out[26], math.atan2(0.8, 3000), delta=1e-4)
+
+    def test_muzzle_origin_elevations(self):
+        # F3 (trial15): correct elevations, stationary target, shell
+        # leaving the muzzle (5.5 m ahead of the pivot). Reference
+        # table from trial15 sec.2.
+        for dist, h, deg in [(500, -3, 0.5417), (1000, -3, 1.6715),
+                             (1500, -3, 2.7510), (2000, -3, 3.8752),
+                             (3000, -3, 6.3646), (4000, -3, 9.3268),
+                             (1500, -20, 2.1004), (3000, -20, 6.0350)]:
+            out = self.s1(0, h, dist)
+            self.assertAlmostEqual(math.degrees(out[27]), deg, delta=0.003,
+                                   msg=f"dist {dist} h {h}")
 
     def test_height_no_trim(self):
         # F2 (trial14): the old 0.4 m (+0.3 past 2000 m) height drop is

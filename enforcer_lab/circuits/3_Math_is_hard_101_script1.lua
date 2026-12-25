@@ -132,19 +132,23 @@ function iterateCor(PX,PY,PZ,SX,SY,SZ)
 	-- This is a Newton iteration on getY(a,t)-h instead: each step
 	-- re-predicts the point at the current flight time and corrects the
 	-- angle by the height error divided by d(getY)/da.
+	-- F3 (trial15): the shell leaves the MUZZLE, 5.5 m ahead of the
+	-- pivot axis along the barrel, not the axis. Horizontal distance
+	-- from the GPS origin (1.0 m ahead of the axis) shrinks by
+	-- 5.5*cos(a)-1.0 and the start height rises by 5.5*sin(a).
 	local a=AT(PY,dist2(PX,PZ))
 	local t=dist3(PX,PY,PZ)/vel
 	local step=1
 	for i=1,15 do
 		local tt=t+LEAD_MARGIN
-		local w=dist2(PX+SX*tt,PZ+SZ*tt)
+		local w=dist2(PX+SX*tt,PZ+SZ*tt)-(5.5*C(a)-1)
 		t=getTime(vel*C(a),w)
 		if t>lifeSpan then
 			return a,t,false
 		end
 		tt=t+LEAD_MARGIN
 		local h=PY+SY*tt
-		local y=getY(vel*S(a),t)
+		local y=5.5*S(a)+getY(vel*S(a),t)
 		local dyda=vel*C(a)*(1-m.exp(-drag*t))/drag
 		if dyda<=0 then
 			return a,t,false
