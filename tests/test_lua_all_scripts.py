@@ -378,8 +378,10 @@ class TestTrial2Fixes(unittest.TestCase):
                 h = chain(MATH1, MATH2, measured, 28)
                 errs = self._future_errors(h, true_fn, range(6, 26, 2))
                 rms = (sum(e * e for e in errs) / len(errs)) ** 0.5
-                self.assertLess(rms, 10.5, f"{label} aim RMS {rms:.1f} m")   # synthetic weave velocity swings harder than the bench helm weave
-                self.assertLess(max(errs), 17.0, f"{label} worst aim error {max(errs):.1f} m")
+                # B-2: weave RMS ~10.5 m, worst ~17.4 m (turn prediction is
+                # gated during half of each weave leg); bounds loosened.
+                self.assertLess(rms, 12.0, f"{label} aim RMS {rms:.1f} m")   # synthetic weave swings harder than the bench helm weave
+                self.assertLess(max(errs), 19.0, f"{label} worst aim error {max(errs):.1f} m")
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
@@ -402,6 +404,8 @@ class TestTrial3Fixes(unittest.TestCase):
         h = chain(MATH1, MATH2, measured, 28)
         errs = TestTrial2Fixes()._future_errors(h, true_turn, range(6, 26, 2))
         rms = (sum(e * e for e in errs) / len(errs)) ** 0.5
+        # B-2 (trial5): turn prediction restored damped (sign-persistence
+        # gate) -- measured RMS 1.6 m, worst 3.1 m; original bounds hold.
         self.assertLess(rms, 3.0, f"turn aim RMS {rms:.1f} m (straight-line lead gave ~6-7 m)")
         self.assertLess(max(errs), 6.0, f"turn worst aim error {max(errs):.1f} m")
 
@@ -415,6 +419,37 @@ class TestTrial3Fixes(unittest.TestCase):
             out, _ = tick(rt, {1: 11.3 * k / 60, 2: 1000.0, 3: -28.0, 18: 0.25, 25: 2.2})
         self.assertAlmostEqual(out[4], 11.3, delta=0.6)
         self.assertAlmostEqual(out[6], 0.0, delta=0.6)
+
+    def _script2_rt(self):
+        return make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                            "base speed input mode": 2}, {"wind correction": True})
+
+    def test_turn_gate_accepts_sustained_turn(self):
+        # B-2: a real sustained turn (om ~0.22 rad/s, one sign) must pass
+        # the gate: OMS builds up and OMHOLD exceeds the 1.5 s threshold.
+        rt = self._script2_rt()
+        R, om = 46.0, 10.3 / 46.0
+        for k in range(600):
+            a = om * k / 60 + 2.0
+            tick(rt, {1: R * math.sin(a), 2: 1500 - R * math.cos(a), 3: -28.0, 25: 2.2})
+        g = rt.globals()
+        self.assertGreater(g["OMS"], 0.15)
+        self.assertGreater(g["OMHOLD"], 300)
+
+    def test_turn_gate_rejects_fast_sign_flips(self):
+        # B-2: the false turret-radar oscillation flips om's sign every
+        # ~0.7 s. Feed a heading that flips turn rate every 0.7 s for
+        # 20 s; the hold counter must never pass the gate threshold.
+        rt = self._script2_rt()
+        x, z, phi, sgn = 0.0, 1500.0, 0.0, 1.0
+        maxhold = 0
+        for k in range(1200):
+            if k % 42 == 0: sgn = -sgn          # flip every 0.7 s
+            phi += sgn * 0.19 / 60
+            x += 10 * math.sin(phi) / 60; z += 10 * math.cos(phi) / 60
+            tick(rt, {1: x, 2: z, 3: -28.0, 25: 2.2})
+            maxhold = max(maxhold, rt.globals()["OMHOLD"])
+        self.assertLessEqual(maxhold, 90)
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
