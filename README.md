@@ -42,7 +42,7 @@ python3 lab.py compare baseline fix1   # 作者のままの結果と比べる
 
 修正：script2 で位置履歴（60ティック窓、指数平滑化）から速度を推定（tsim=0 のときのみ、跳躍したらリセット。波で上下する標的の上下速度は減衰）、script1 で予測に `LEAD_MARGIN = 0.3` 秒を加算、仰角の反復を Newton 法に書き換え（近づく標的で逆に高く向く問題の修正）。ついでに log のガードと失敗時の仰角の残留防止、風計算のゼロ除算ガード、`tsim` の比較の作者バグ修正。詳細は `はじめに.md` の新節と [`trial2-analysis.md`](trial2-analysis.md) を参照。
 
-実サーバーで前回の修正版を全21試験撃った結果、横切る船には当たるようになった一方、近づく船で仰角が逆に上がって全て外れる問題と、静止標的で仰角が約3倍ぶれる問題が見つかりました（記録と分析は `Enforcer_試験結果2.zip` と [`trial2-analysis.md`](trial2-analysis.md)）。上記の修正はその2つに対するもので、`results/fixed1/summary.csv` に fix1 の結果が残してあります。
+実サーバーで前回の修正版を全21試験撃った結果、横切る船には当たるようになった一方、近づく船で仰角が逆に上がって全て外れる問題と、静止標的で仰角が約3倍ぶれる問題が見つかりました（記録と分析は `Enforcer_試験結果2.zip` と [`trial2-analysis.md`](trial2-analysis.md)）。上記の修正はその2つに対するもので、`results/fixed1/summary.csv` に fix1 の結果が残してあります。その後 fix2 を実サーバーで撃った結果（`Enforcer_試験結果3.zip`、[`trial3-analysis.md`](trial3-analysis.md)）、近づく船は1発目から当たるようになり仰角のぶれも戻りましたが、旋回する船が横に5〜10mずれて当たらない問題が残りました。fix3 は、推定した旋回角速度で速度の向きを先に回す予測を追加したもので、`results/fixed2/summary.csv` に fix2 の結果が残してあります。その後 fix3 を実サーバーで撃った結果（`Enforcer_試験結果4.zip`、[`trial4-analysis.md`](trial4-analysis.md)）では、旋回する船が4条件すべてで1発目命中になりました。一方で、作者の風補正が実ドリフトの約5倍過剰（狙い横ずれ中央値 +19m）、狙いが常に右へ約0.8m・上に約1.2mずれていること、波の上下動で狙い高さがぶれること、揺れる台で姿勢補償が約75%しか効いていないことが分かりました。現在のコード（fix4）はその4点に対するものです。その後の再分析と追加実験で、発射線のずれは砲身の違いではなく「その砲が出現してからの発数」で決まることが分かり、現在のコード（fix6）は発数別に補正します（発射信号の配線が1本必要です）。`results/fixed3/summary.csv` に fix3 の結果が残してあります。
 
 ### 試験ツールの改善（`lab.py`、`core/`）
 
@@ -56,14 +56,14 @@ python3 lab.py compare baseline fix1   # 作者のままの結果と比べる
 ## Git に入れていないもの
 
 - `enforcer_lab/game/` … ゲーム本体の展開先（2of4〜4of4 の zip から再展開できます）。
-- `enforcer_lab/results/` の詳細ログ … `results/baseline/summary.csv` と `results/fixed1/summary.csv` のみ同梱。track/events の詳細は 1of4 の zip（baseline）と `Enforcer_試験結果2.zip`（fixed1）内にあり、展開するか撃ち直せば得られます。
+- `enforcer_lab/results/` の詳細ログ … `results/baseline/` と `results/fixed1/`〜`fixed3/` の summary.csv のみ同梱。track/events の詳細は 1of4 の zip（baseline）と `Enforcer_試験結果2.zip`〜`4.zip`（fixed1〜3）内にあり、展開するか撃ち直せば得られます。
 - `enforcer_lab/work/`、`__pycache__/`、`enforcer_lab/stormworks_dir.txt`（使う人の環境のパス）
 
 ## 検証状況
 
-- `python3 -m unittest discover -s tests`：45テスト合格（`pip install lupa numpy` が必要）。Lua の全6スクリプトを実際に実行し（構文だけでなく `onTick`/`onDraw` を数千ティック）、砲の2スクリプトを実車配線のとおりにつないだ連鎖シミュレーションで、静止/横切り左右/遠ざかる/斜め/蛇行/旋回/標的ジャンプ/ノイズと、DELTA 信号が1/60でもリードが付くことを確認。今回 fix2 の回帰テスト（近づく標的で仰角が下がること、標的なしのとき最後の照準を保持すること、上下速度の減衰、静止標的での仰角のぶれ、半径46m旋回の照準、船が壊れて消えた場合の採点）も含む。詳細は [`lua-verification.md`](lua-verification.md) と [`trial2-analysis.md`](trial2-analysis.md)。
+- `python3 -m unittest discover -s tests`：55テスト合格（`pip install lupa numpy` が必要）。Lua の全6スクリプトを実際に実行し（構文だけでなく `onTick`/`onDraw` を数千ティック）、砲の2スクリプトを実車配線のとおりにつないだ連鎖シミュレーションで、静止/横切り左右/遠ざかる/斜め/蛇行/旋回/標的ジャンプ/ノイズと、DELTA 信号が1/60でもリードが付くことを確認。fix2〜fix6 の回帰テスト（近づく標的で仰角が下がること、標的なしのとき最後の照準を保持すること、上下速度の減衰、静止標的での仰角のぶれ、半径46m旋回の照準、船が壊れて消えた場合の採点、風補正の縮小とクランプ、横0.8m/高さトリム、出力高さの平滑化、傾き補償ゲイン、fix6撤回＝発数補正が無いことの確認）も含む。詳細は [`lua-verification.md`](lua-verification.md)、[`trial2-analysis.md`](trial2-analysis.md)、[`trial3-analysis.md`](trial3-analysis.md)、[`trial4-analysis.md`](trial4-analysis.md)。
 - ベースライン記録に対する `lab.py aim` が従来の解析値（cross_1000 約−2.3秒など）を再現し、fix1 の記録に対しては近づく標的で高さのずれ +5〜9m を再現（`still_45deg` は未捕捉として「−」）。
 - ゲーム定義だけを展開した環境で `bench.prepare`（試験用改造）と `analyze.Ship` / `as_vehicle` / `report` の動作を確認。
 - `lab.py build` で `gun/Enforcer_work.xml` を再構築し、unpack 往復で circuits/ と一致することを確認。
 
-**実サーバーでの確認状況**：前回の修正版（fix1）は実サーバーで全21試験撃って確認済みです（横切る船は全て当たるようになりました。記録と分析は [`trial2-analysis.md`](trial2-analysis.md)）。現在の修正版（fix2）は、fix1 の実測で見つかった2つの問題（近づく船で仰角が逆に上がること、静止標的で仰角がぶれること）を直したもので、実サーバーでの再確認はこれからです。`python3 lab.py fire closer_1800 still_3000 turn_1500 --name fix2` → `python3 lab.py aim fix2` → `python3 lab.py compare fixed1 fix2` の手順で確認してください。`still_45deg` はレーダーの視野（約7.5度）外の標的で、Lua では直せない件として残っています。
+**実サーバーでの確認状況**：fix1〜fix3 は実サーバーで撃って確認済みです（fix3 の旋回予測は、旋回する船4条件で1発目命中として実証できました。記録と分析は [`trial2-analysis.md`](trial2-analysis.md)、[`trial3-analysis.md`](trial3-analysis.md)、[`trial4-analysis.md`](trial4-analysis.md)、結果は `results/fixed3/summary.csv`）。現在の修正版（fix7相当）は試験4で見つかった風補正の過剰・横0.8mの系統ずれ・高さの寄り・波での高さのぶれ・姿勢補償の不足を直したもので、実サーバーでの再確認はこれからです。「出現からの発数」で決まる発射線のずれを1発ごとに補正するfix6は、補正なしでも平均約1.5m（2,000m先）にすぎず、数がずれると約1.8mと逆に悪くなるため撤回しました（Loadedやカウンタの配線は不要です）。FCSの「wind correction」設定はオフにしています（補正が実ドリフトの約5倍効きすぎるため。ビルド時に自動でオフが適用されます）。まず風速16m/sの海で風補正オンの条件（`still_1000`/`cross_1500`）と、波なしの `still_3000`、`a_fast_1600_back`、`turn_1500` を撃ってみてください。`still_45deg` はレーダーの視野（約7.5度）外の標的で、Lua では直せない件として残っています。

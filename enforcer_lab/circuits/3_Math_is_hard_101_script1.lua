@@ -33,6 +33,13 @@ error=0.05
 -- travel ahead of the boat, so the loop lag is about 0.2-0.3 s in total.
 LEAD_MARGIN=0.3
 
+-- fix6 (aim off a per-round table indexed by shots fired, counted
+-- from the gun's Loaded output) is withdrawn: without any such
+-- correction the mean launch offset is only ~1.5 m at 2000 m, while
+-- a count that is off by one already aims worse (~1.8 m), and the
+-- count cannot be trusted across save/load or rewiring. See
+-- trial4-analysis.md. No Loaded/counter wiring is needed any more.
+
 calType=PN('calc mode')
 windCor=PB('wind correction')
 wType=PN('weapon type')//1|0
@@ -71,16 +78,29 @@ function onTick()
 			-- point a few metres away. Aiming at it swings the
 			-- turret to a meaningless angle, so hold the last aim.
 		else
+			-- Trial4 aim trims (trial4-analysis.md): live fire put the aim a
+			-- constant ~0.8 m to the gunner's right of the target centre
+			-- (median +0.76 m, 197 shots, all ranges; shells follow the barrel
+			-- to ~0.1 m, so the offset is in the aim chain) and ~1.0-1.4 m above
+			-- centre (radar point on the superstructure; shells flew a further
+			-- +0.6 m high past 2000 m). Rotate the aim point 0.8 m to the
+			-- gunner's left at the target range and drop it 0.4 m, +0.3 m more
+			-- past 2000 m.
+			local dd=dist2(posX,posZ)
+			local dl=AT(0.8,dd) local cd,sd=C(dl),S(dl)
+			local px2,pz2=posX*cd-posZ*sd,posX*sd+posZ*cd
+			local sx2,sz2=speedX*cd-speedZ*sd,speedX*sd+speedZ*cd
+			local py2=posY-(0.4+0.3*m.min(1,m.max(0,(dd-2000)/1000)))
 
-			rot = AT(-posX,posZ)/pi2
+			rot = AT(-px2,pz2)/pi2
 
-			elv,t,success=iterateCor(posX,posY,posZ,speedX,speedY,speedZ)
+			elv,t,success=iterateCor(px2,py2,pz2,sx2,speedY,sz2)
 			if success then
-				rot = AT(-posX-speedX*(t+LEAD_MARGIN),posZ+speedZ*(t+LEAD_MARGIN))
+				rot = AT(-px2-sx2*(t+LEAD_MARGIN),pz2+sz2*(t+LEAD_MARGIN))
 				offset=elv
 				eta=t
 			else
-				offset=AT(posY,dist2(posX,posZ))
+				offset=AT(py2,dd)
 			end
 		end
     end

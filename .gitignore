@@ -6,15 +6,20 @@ enforcer_lab/game/
 # Bench run scratch space (Wine prefixes, per-case server dirs).
 enforcer_lab/work/
 
-# Detailed trial logs. The baseline and fixed1 summaries are the curated
-# reference datasets and stay; full track/events/server logs are
-# re-created by unzipping enforcer_lab_1of4_program.zip /
-# Enforcer_試験結果2.zip, or by new `lab.py fire` runs.
+# Detailed trial logs. The baseline, fixed1 and fixed2 summaries are
+# the curated reference datasets and stay; full track/events/server
+# logs are re-created by unzipping enforcer_lab_1of4_program.zip /
+# Enforcer_試験結果2.zip / Enforcer_試験結果3.zip, or by new
+# `lab.py fire` runs.
 enforcer_lab/results/**
 !enforcer_lab/results/baseline/
 !enforcer_lab/results/baseline/summary.csv
 !enforcer_lab/results/fixed1/
 !enforcer_lab/results/fixed1/summary.csv
+!enforcer_lab/results/fixed2/
+!enforcer_lab/results/fixed2/summary.csv
+!enforcer_lab/results/fixed3/
+!enforcer_lab/results/fixed3/summary.csv
 
 # Local machine configuration / caches
 enforcer_lab/stormworks_dir.txt

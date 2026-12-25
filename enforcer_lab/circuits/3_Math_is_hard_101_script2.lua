@@ -148,25 +148,19 @@ obj.w=-sx*sy*sz+cx*cy*cz
 return obj
 end
 
--- Target velocity in the targetPos frame (x=east, y=up, z=ahead for tpim=0),
--- estimated here from the position history.
--- The speed signals wired into this micro (IN4/IN5 from the Instrument
--- Panel delta blocks, IN6 unconnected) cannot be used as-is: a delta block
--- gives metres per tick, i.e. 1/60 of m/s, and the ahead/height components
--- arrive swapped (IN5 is the ahead delta, IN6 would be height). On the
--- bench that made the lead in script1 about 60x too small, so a crossing
--- target was always aimed at from astern. For tsim=0 (this vehicle) the
--- velocity below is used instead; other tsim modes keep the wired speeds.
--- Averages over 1 s with EWMA smoothing, compensates the estimator's
--- own lag with a horizontal acceleration term, and damps vertical velocity
--- hard: a floating target's height only oscillates, so extrapolating
--- it is wrong. Tuned on real-server records: see trial2-analysis.md.
+-- Target velocity in the targetPos frame, estimated from position history.
+-- The wired speed signals (IN4/IN5 delta blocks, IN6 open) are per-tick
+-- metres with ahead/height swapped, so the lead was ~60x too small; for
+-- tsim=0 the estimate below replaces them. 1 s window + EWMA, turn-rate
+-- rotation (below), vertical velocity damped (bobbing only). Details and
+-- tuning: trial2/3/4-analysis.md.
 VEL_WIN=60            -- window length in ticks (60 ticks = 1 s at 60 Hz)
 VEL_MIN=30            -- ticks of history before a velocity is trusted
 VEL_JUMP2=400         -- m^2 moved in one tick: a new target/lock, reset
 VEL_ALPHA=0.08        -- EWMA weight per tick for velocity (~0.2 s lag)
 ACC_ALPHA=0.06        -- EWMA weight per tick for acceleration
 VY_DAMP=0.2           -- vertical velocity is mostly bobbing: trust 20%
+Y_ALPHA=0.02 YSM=0    -- output height smoothing (~0.8 s): sea-bobbing replay cut aim-height RMS a third (trial4)
 HIST={} HIST_I=0 HIST_N=0 HIST_X=0 HIST_Y=0 HIST_Z=0 VEL_X=0 VEL_Y=0 VEL_Z=0 ACC_X=0 ACC_Z=0 VEL_ON=false ACC_ON=false
 
 function clampV(x,lo,hi) if x<lo then return lo elseif x>hi then return hi else return x end end
@@ -225,6 +219,10 @@ tTilt=IN(18)
 dCmp=(fCmp-lCmp+0.75)%1-0.5
 
 phi_Y=fCmp
+-- Trial4: on the rocking bench the aim height followed platform pitch at
+-- ~25% strength (wind 8 m/s regression), so the compass tilt under-reads:
+-- amplify the tilt used for compensation by 1.3 (clamped; no-op when level).
+fTilt=clampV(fTilt*1.3,-0.06,0.06) lTilt=clampV(lTilt*1.3,-0.06,0.06)
 theta_X=fTilt
 psi_Z=(lTilt*C(fTilt*pi2))-(dCmp*S(fTilt*pi2))
 
@@ -239,11 +237,15 @@ end
 
 if tsim == 0 then
 velUpdate(targetPos)
--- Lag compensation only: the windowed velocity is centred ~0.7 s ago,
--- so add 0.7*lag*accel (horizontal). No flight-time quadratic term:
--- bench weave/turn trials showed it amplifies bobbing more than it helps.
+-- Turning prediction: rotate velocity by turn rate om=(vx*az-vz*ax)/|v|^2,
+-- ahead by estimator lag + half the flight time (trial3; a 0.5*a*t^2 term
+-- amplified bobbing). Straight flight (om~0) and still targets unaffected.
 local vyOut=clampV(VEL_Y*VY_DAMP,-1,1)
-tSpeed=Vnew(clampV(VEL_X+clampV(ACC_X*0.5,-3,3),-60,60),vyOut,clampV(VEL_Z+clampV(ACC_Z*0.5,-3,3),-60,60))
+local sp2=VEL_X*VEL_X+VEL_Z*VEL_Z local om=0
+if sp2>9 then om=clampV((VEL_X*ACC_Z-VEL_Z*ACC_X)/sp2,-0.5,0.5) end
+local etaIn=clampV(IN(25),0,6) local th=om*(0.7+0.5*(etaIn+0.3))
+local cs,sn=m.cos(th),m.sin(th)
+tSpeed=Vnew(clampV(VEL_X*cs-VEL_Z*sn,-60,60),vyOut,clampV(VEL_X*sn+VEL_Z*cs,-60,60))
 end
 
 if bsim == 1 then
@@ -268,14 +270,18 @@ end
 if windCor then
 windSpeed=0
 local sw=S(tTilt*pi2)
-if abs(sw)>0.01 then windSpeed=IN(20) / sw end
+if abs(sw)>0.01 then windSpeed=clampV(IN(20)/sw,-30,30) end
 windDir=IN(21)-fCmp
-ON(7,windSpeed*S(windDir*pi2)-bSpeed.x)
-ON(8,windSpeed*C(windDir*pi2)-bSpeed.z)
+-- Trial4 (16 m/s sea): full correction aimed a median +19 m off target vs
+-- +0.8 m with it off; the measured ratio (shell drift / author term) is
+-- 0.18-0.22, so apply 0.19 of it (the -bSpeed part stays full).
+ON(7,0.19*windSpeed*S(windDir*pi2)-bSpeed.x)
+ON(8,0.19*windSpeed*C(windDir*pi2)-bSpeed.z)
 end
 
 ON(1,targetPos.x)
-ON(2,targetPos.y)
+if not VEL_ON or abs(targetPos.y-YSM)>25 then YSM=targetPos.y else YSM=YSM+Y_ALPHA*(targetPos.y-YSM) end
+ON(2,YSM)
 ON(3,targetPos.z)
 ON(4,relativeSpeed.x)
 ON(5,relativeSpeed.y)

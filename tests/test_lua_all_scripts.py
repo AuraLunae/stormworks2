@@ -276,7 +276,10 @@ class TestFcsSweep(unittest.TestCase):
         out, _ = tick(rt2, {1: 100, 2: 1000, 3: -28, 18: 0, 20: 10, 21: 0.3})  # top tilt 0: old code divided by sin(0)
         self.assertTrue(finite(out[7]) and finite(out[8]))
         out, _ = tick(rt2, {1: 100, 2: 1000, 3: -28, 18: 0.25, 20: 5, 21: 0})
-        self.assertAlmostEqual(out[8], 5.0, delta=1e-6)
+        # Trial4: the author's full wind term over-aimed by ~5x the real
+        # shell drift, so script2 now applies 0.19 of it (see
+        # TestTrial4Fixes) -> 0.19*5*cos(0) = 0.95.
+        self.assertAlmostEqual(out[8], 0.95, delta=1e-6)
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
@@ -380,6 +383,183 @@ class TestTrial2Fixes(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestTrial3Fixes(unittest.TestCase):
+    """Trial 3 (fix2 on the real server, Enforcer_試験結果3.zip): the
+    Newton solver fixed closing targets and elevation jitter is back
+    to author level, but a circling boat still missed 5-10 m sideways
+    because the lead assumed straight flight. The estimator now
+    rotates the velocity by the estimated turn rate."""
+
+    def test_circling_target_aim(self):
+        R, om = 46.0, 10.3 / 46.0     # bench turn_1500: ~10.3 m/s on a ~46 m circle
+        def true_turn(t):
+            a = om * t + 2.0
+            return (R * math.sin(a), -28.0, 1500 - R * math.cos(a))
+        rng = random.Random(99)
+        def measured(k):
+            x, y, z = true_turn(k / 60)
+            return (x + rng.gauss(0, 0.15), y + rng.gauss(0, 0.1), z + rng.gauss(0, 0.15))
+        h = chain(MATH1, MATH2, measured, 28)
+        errs = TestTrial2Fixes()._future_errors(h, true_turn, range(6, 26, 2))
+        rms = (sum(e * e for e in errs) / len(errs)) ** 0.5
+        self.assertLess(rms, 3.0, f"turn aim RMS {rms:.1f} m (straight-line lead gave ~6-7 m)")
+        self.assertLess(max(errs), 6.0, f"turn worst aim error {max(errs):.1f} m")
+
+    def test_straight_flight_velocity_not_rotated(self):
+        # With constant velocity the turn rate is ~0, so the reported
+        # velocity must stay put (rotation only kicks in when turning).
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                          "base speed input mode": 2}, {"wind correction": True})
+        out = {}
+        for k in range(600):
+            out, _ = tick(rt, {1: 11.3 * k / 60, 2: 1000.0, 3: -28.0, 18: 0.25, 25: 2.2})
+        self.assertAlmostEqual(out[4], 11.3, delta=0.6)
+        self.assertAlmostEqual(out[6], 0.0, delta=0.6)
+
+
+@unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestTrial4Fixes(unittest.TestCase):
+    """Trial 4 (fix3 live-fired, Enforcer_試験結果4.zip; see
+    trial4-analysis.md): turn prediction confirmed on the real server.
+    Remaining systematics measured from the records: (a) the author's
+    wind term aimed a median +19 m off at 16 m/s vs +0.8 m with it off,
+    while measured shell drift is only ~2.3 m/1000 m -> apply 0.19 of
+    the term, clamped; (b) aim sat a constant ~+0.8 m to the gunner's
+    right of centre at all ranges (shells follow the barrel to ~0.1 m);
+    (c) aim ~1.0-1.4 m above centre with shells a further +0.6 m high
+    past 2000 m; (d) sea-state bobbing jittered the aim height
+    (sigma 3.7 m) -> smooth the output height; (e) on the rocking
+    bench the aim height followed platform pitch at ~25% -> amplify
+    the compensation tilt 1.3x."""
+
+    def s1(self, px, py, pz, sx=0.0, sy=0.0, sz=0.0):
+        rt = make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+        out = {}
+        for _ in range(3):
+            out, _ = tick(rt, {1: px, 2: py, 3: pz, 4: sx, 5: sy, 6: sz})
+        return out
+
+    def s2(self, nums, wind=True):
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                          "base speed input mode": 2}, {"wind correction": wind})
+        out, _ = tick(rt, nums)
+        return out
+
+    @staticmethod
+    def shell_height(offset, dist):
+        # script1's ballistic model (weapon 6: 700 m/s, drag 0.06/s, g 30)
+        vh = 700 * math.cos(offset)
+        t = -math.log(1 - 0.06 * dist / vh) / 0.06
+        return -30 * t / 0.06 + (30 / 0.06 + 700 * math.sin(offset)) * (1 - math.exp(-0.06 * t)) / 0.06
+
+    def test_lateral_trim(self):
+        # dead ahead: aim rotated to the gunner's left of the point by
+        # the 0.8 m aim trim only (fix6's per-round correction is
+        # withdrawn -- see TestFix6Withdrawn)
+        out = self.s1(0, -28, 1000)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 1000), delta=2e-4)
+        # off to the side: same rotation applied to the aim point
+        dd = math.hypot(100, 1000); dl = math.atan2(0.8, dd)
+        px2 = 100 * math.cos(dl) - 1000 * math.sin(dl)
+        pz2 = 100 * math.sin(dl) + 1000 * math.cos(dl)
+        out = self.s1(100, -28, 1000)
+        self.assertAlmostEqual(out[26], math.atan2(-px2, pz2), delta=1e-3)
+        # 3000 m: same 0.8 m trim (metres, so a smaller angle)
+        out = self.s1(0, -28, 3000)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, 3000), delta=1e-4)
+
+    def test_height_trim(self):
+        # elevation solves for a point below the reported height by the
+        # 0.4 m trim (+0.3 past 2000 m) only (fix6 withdrawn)
+        out = self.s1(0, -28, 1000)
+        self.assertAlmostEqual(self.shell_height(out[27], 1000), -28 - 0.4, delta=0.2)
+        out = self.s1(0, -28, 3000)
+        self.assertAlmostEqual(self.shell_height(out[27], 3000), -28 - 0.7, delta=0.3)
+
+    def test_wind_scaled_and_clamped(self):
+        base = {1: 0, 2: 1000, 3: -28, 13: 0, 16: 0, 17: 0, 18: 0.25, 21: 0.25}
+        out = self.s2({**base, 20: 16})     # windSpeed 16, full ahead component
+        self.assertAlmostEqual(out[7], 0.19 * 16, delta=1e-6)
+        self.assertAlmostEqual(out[8], 0.0, delta=1e-6)
+        out = self.s2({**base, 20: 100})    # clamped to 30 m/s before scaling
+        self.assertAlmostEqual(out[7], 0.19 * 30, delta=1e-6)
+
+    def test_height_output_smoothing(self):
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
+                          "base speed input mode": 2})
+        def yin(y):
+            out, _ = tick(rt, {1: 0, 2: 1000, 3: y, 13: 0, 16: 0, 17: 0, 18: 0.25})
+            return out[2]
+        self.assertEqual(yin(-28.0), -28.0)          # acquire: snap to raw
+        for _ in range(300):
+            v = yin(-28.0)
+        self.assertAlmostEqual(v, -28.0, delta=0.01)
+        for _ in range(30):
+            v = yin(-20.0)                            # bobbing step: chase slowly
+        self.assertTrue(-26.5 < v < -22.0, f"smoothed height {v:.1f} after 30 ticks")
+        for _ in range(570):
+            v = yin(-20.0)
+        self.assertAlmostEqual(v, -20.0, delta=0.3)
+
+    def test_tilt_compensation_gain(self):
+        base = {1: 0, 2: 1000, 3: -28, 13: 0, 17: 0, 18: 0.25, 26: 0, 27: 0}
+        out = self.s2({**base, 16: 0.0})
+        self.assertAlmostEqual(out[10], 0.0, delta=1e-6)   # level: no-op
+        out = self.s2({**base, 16: 0.01})                  # 3.6 deg pitch
+        self.assertTrue(-0.058 < out[10] < -0.045,
+                        f"pitch compensation {out[10]:.3f} (1.3x tilt = -0.052 expected)")
+
+
+@unittest.skipUnless(HAS_LUPA, "lupa is not installed (pip install lupa)")
+class TestFix6Withdrawn(unittest.TestCase):
+    """fix6 (per-round launch-offset table indexed by shots fired,
+    counted from the gun's Loaded output on IB(1), persisted count
+    on IN(9)) is WITHDRAWN. Measured on v1.15.18: with no correction
+    the mean offset is only ~1.5 m at 2000 m, a count off by one aims
+    worse (~1.8 m), and the count cannot be trusted across save/load
+    or rewiring -- IN(9) also turned out to be taken (turret rotation
+    value) and Loaded is not wired to the FCS. So script1 is back to
+    its fix4 aiming (0.8 m lateral / height trims only): no shot
+    table, no counting, no IN(9), no mean correction. These tests pin
+    that: the aim must not depend on IB(1) pulses or IN(9) at all."""
+
+    def rt(self):
+        return make(MATH1, {"calc mode": 1, "weapon type": 6}, {"wind correction": True})
+
+    def aim(self, rt, dd=2000.0, counter9=0):
+        out, _ = tick(rt, {1: 0, 2: -28, 3: dd, 9: counter9}, {})
+        return out
+
+    def pulse(self, rt):
+        tick(rt, {1: 0, 2: -28, 3: 2000}, {1: True})
+        tick(rt, {1: 0, 2: -28, 3: 2000}, {})
+
+    def expect_fix4(self, rt, dd=2000.0, counter9=0):
+        out = self.aim(rt, dd=dd, counter9=counter9)
+        self.assertAlmostEqual(out[26], math.atan2(0.8, dd), delta=1e-6)
+        py = -28 - 0.4 - (0.3 if dd > 2000 else 0.0)
+        self.assertAlmostEqual(TestTrial4Fixes.shell_height(out[27], dd), py, delta=0.3)
+        return out
+
+    def test_aim_is_fix4_trims_only(self):
+        rt = self.rt()
+        self.expect_fix4(rt)
+        self.expect_fix4(rt, dd=3000.0)
+
+    def test_no_shot_number_dependence(self):
+        rt = self.rt()
+        base = self.expect_fix4(rt)
+        for _ in range(7): self.pulse(rt)
+        after = self.expect_fix4(rt, counter9=41)
+        self.assertEqual(base[26], after[26])
+        self.assertEqual(base[27], after[27])
+
+    def test_no_mean_correction_either(self):
+        # The overall rounds 1-41 mean offset (el +0.0253, az +0.0032
+        # deg) must NOT be applied either: exact fix4 aim, tight delta.
+        rt = self.rt()
+        self.expect_fix4(rt, counter9=100)
+
 class TestBuiltXmlScripts(unittest.TestCase):
     def test_scripts_extracted_from_built_vehicle_run(self):
         from core import circuits
