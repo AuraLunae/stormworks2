@@ -484,6 +484,23 @@ class TestTrial4Fixes(unittest.TestCase):
         out = self.s2({**base, 20: 100})    # clamped to 30 m/s before scaling
         self.assertAlmostEqual(out[7], 0.19 * 30, delta=1e-6)
 
+    def test_own_speed_not_double_subtracted(self):
+        # Handover A (trial5-analysis.md): at 43 kt the gun overled by
+        # 1.31-1.49x. For tsim==0 the velocity estimate is already
+        # relative (target minus own ship), yet script2 also put
+        # -bSpeed into ON(7)/ON(8), which script1 adds again at 0.5x --
+        # own speed counted 1.5x. With own velocity +20 m/s on IN(11)
+        # (bSpeed.x, identity attitude), ON(7) must be the wind term
+        # only; for tsim!=0 the -bSpeed term stays.
+        base = {1: 0, 2: 1000, 3: -28, 13: 0, 16: 0, 17: 0, 18: 0.25, 21: 0.25, 20: 16, 11: -20}
+        out = self.s2(base)
+        self.assertAlmostEqual(out[7], 0.19 * 16, delta=1e-6)
+        self.assertAlmostEqual(out[8], 0.0, delta=1e-6)
+        rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 2,
+                          "base speed input mode": 2}, {"wind correction": True})
+        out, _ = tick(rt, base)
+        self.assertAlmostEqual(out[7], 0.19 * 16 - 20, delta=1e-6)
+
     def test_height_output_smoothing(self):
         rt = make(MATH2, {"target pos input mode": 0, "target speed input mode": 0,
                           "base speed input mode": 2})
