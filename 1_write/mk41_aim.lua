@@ -20,10 +20,10 @@ function target(i)
 end
 
 
--- ==== 追加：標的の動きを覚えて、着く時の場所を予測する ====
-local MP={buf={},fit=nil,lk=false,fly=false,lm=-9}
+-- ==== 追加：予測 ====
+local MP={buf={},fit=nil,lk=false,fly=false,lm=-9,hgt=nil,foff=0,omS=0}
 local MPT=0
-local function mpReset() MP.buf={} MP.fit=nil MP.lk=false MP.lm=-9 end
+local function mpReset() MP.buf={} MP.fit=nil MP.lk=false MP.lm=-9 MP.hgt=nil MP.foff=0 MP.omS=0 end
 local function mpProp(px,py,vx,vy,om,H)
   if math.abs(om*H)<1e-9 then return px+vx*H,py+vy*H end
   local sn=math.sin(om*H)/om local cn=(1-math.cos(om*H))/om
@@ -38,7 +38,7 @@ local function mpCorr(vx,vy,tc,tlast,om,span)
   end
   return vx,vy
 end
-local function mpWfit(i0,i1,tref) -- 重み = 標的数^3 の直線回帰。返す: 位置(tref時点),速度,重み付き中心時刻
+local function mpWfit(i0,i1,tref) -- 重み付き回帰
   local sw,su,sx,sy,sx2,sux,suy=0,0,0,0,0,0,0
   for i=i0,i1 do local s=MP.buf[i] local u=s[1]-tref local w=s[4]*s[4]*s[4]
     sw=sw+w su=su+w*u sx=sx+w*s[2] sy=sy+w*s[3] sx2=sx2+w*u*u sux=sux+w*u*s[2] suy=suy+w*u*s[3] end
@@ -72,7 +72,7 @@ local function mpFit()
   end
   if om~=0 then vx,vy=mpCorr(vx,vy,tc,tlast,om,span) end
   local sp=math.sqrt(vx*vx+vy*vy)
-  if sp<=45 then MP.fit={tlast=tlast,px=px,py=py,vx=vx,vy=vy,om=om} MP.lk=true end
+  if sp<=45 then MP.fit={tlast=tlast,px=px,py=py,vx=vx,vy=vy,om=om} MP.lk=true MP.omS=MP.omS+0.02*(om-MP.omS) end
 end
 local function mpPred(sx,sy)
   local f=MP.fit
@@ -80,10 +80,10 @@ local function mpPred(sx,sy)
   if #MP.buf>0 and MPT/60-MP.lm<=2.5 then local s=MP.buf[#MP.buf] return s[2],s[3] end
   return sx,sy
 end
-local function mpMeas(sx,sy) -- レーダー標的から船かたまりの重心を1点返す（無い時 nil）
+local function mpMeas(sx,sy) -- 船かたまりの重心など（無い時 nil）
   local pts={}
   for i=1,8 do local d,az,el=target(i)
-    if d then local X,H,Y=toWorld(d,az,el) if H<40 then pts[#pts+1]={X,Y} end end end
+    if d then local X,H,Y=toWorld(d,az,el) if H<40 then pts[#pts+1]={X,H,Y} end end end
   if #pts==0 then return nil end
   local px,py=mpPred(sx,sy)
   local bi,bd=1,1e18
@@ -91,24 +91,30 @@ local function mpMeas(sx,sy) -- レーダー標的から船かたまりの重心
   local cl={pts[bi]} local used={[bi]=true} local grow=true
   while grow do grow=false
     for i=1,#pts do if not used[i] then
-      for j=1,#cl do local dx,dy=pts[i][1]-cl[j][1],pts[i][2]-cl[j][2]
+      for j=1,#cl do local dx,dy=pts[i][1]-cl[j][1],pts[i][3]-cl[j][3]
         if dx*dx+dy*dy<8100 then cl[#cl+1]=pts[i] used[i]=true grow=true break end end
     end end
   end
-  local cx,cy=0,0
-  for i=1,#cl do cx=cx+cl[i][1] cy=cy+cl[i][2] end
+  local cx,cy,mh=0,0,0
+  for i=1,#cl do cx=cx+cl[i][1] cy=cy+cl[i][3] mh=mh+cl[i][2] end
+  mh=mh/#cl
   cx,cy=cx/#cl,cy/#cl
   local now=MPT/60
   local gate=(MP.fit and now-MP.lm<=2.5) and (160+40*(now-MP.lm)) or 500
   local dx,dy=cx-px,cy-py
   if dx*dx+dy*dy>gate*gate then return nil end
-  return cx,cy,#cl
+  local fo=nil local f=MP.fit
+  if f then local sp=math.sqrt(f.vx*f.vx+f.vy*f.vy)
+    if sp>5 and #MP.buf>=60 then local ux,uy=f.vx/sp,f.vy/sp local fr,re=nil,nil
+      for i=1,#cl do local q=(cl[i][1]-cx)*ux+(cl[i][3]-cy)*uy if not fr or q>fr then fr=q end if not re or q<re then re=q end end
+      fo=fr-0.20*(fr-re) end end
+  return cx,cy,#cl,mh,fo
 end
 
-local function mpDir(ax,ay) -- 数3,4: 場所(高さ12m)への左右・上下（回転単位。toWorld の逆）
+local function mpDir(ax,ay,hh) -- 数3,4: 方向（toWorldの逆）
   local N=input.getNumber
   local a,b,g=N(28),N(29),N(30) local ca,cb,cg,sa,sb,sg=math.cos(a),math.cos(b),math.cos(g),math.sin(a),math.sin(b),math.sin(g)
-  local dx,dz,dy=ax-N(25),12-N(26),ay-N(27)
+  local dx,dz,dy=ax-N(25),hh-N(26),ay-N(27)
   local p=dx*(cb*cg)+dz*(cb*sg)-dy*sb
   local q=dx*(-ca*sg+sa*sb*cg)+dz*(ca*cg+sa*sb*sg)+dy*(sa*cb)
   local r=dx*(sa*sg+ca*sb*cg)+dz*(-sa*cg+ca*sb*sg)+dy*(ca*cb)
@@ -125,9 +131,11 @@ function onTick()
   MPT=MPT+1
   if input.getBool(9) then
     if not MP.fly then mpReset() MP.fly=true end
-    local cx,cy,nn=mpMeas(shipX,shipY)
+    local cx,cy,nn,mh,fo=mpMeas(shipX,shipY)
     if cx then
       MP.buf[#MP.buf+1]={MPT/60,cx,cy,nn} MP.lm=MPT/60
+      if mh then if MP.hgt then MP.hgt=MP.hgt+0.08*(mh-MP.hgt) else MP.hgt=mh end end
+      if fo then MP.foff=MP.foff+0.08*(fo-MP.foff) else MP.foff=MP.foff*0.99 end
       while #MP.buf>1 and MP.buf[1][1]<MPT/60-6.0 do table.remove(MP.buf,1) end
       mpFit()
     end
@@ -141,12 +149,19 @@ function onTick()
         ix,iy=mpProp(f.px,f.py,f.vx,f.vy,f.om,dt0+T)
         local dx,dy=ix-mx,iy-my T=math.sqrt(dx*dx+dy*dy)/420
       end
+      local sp2=math.sqrt(f.vx*f.vx+f.vy*f.vy) local gt=(sp2-4)/6 if gt>1 then gt=1 elseif gt<0 then gt=0 end
+      local oms=math.abs(MP.omS)*6 if oms>0.8 then oms=0.8 end gt=gt*(1-oms)
+      if gt>0 and MP.foff~=0 then
+        local th=math.atan(f.vy,f.vx)+f.om*(dt0+T)
+        ix=ix+math.cos(th)*MP.foff*gt iy=iy+math.sin(th)*MP.foff*gt
+      end
       aimX,aimY=ix,iy
     end
   else
     MP.fly=false own=false
   end
-  local az3,el3=mpDir(aimX,aimY)
+  local hh=MP.hgt or 12 if hh<0.5 then hh=0.5 end
+  local az3,el3=mpDir(aimX,aimY,hh)
   output.setNumber(3,az3) output.setNumber(4,el3)
   -- ▲ ここまで ---------------------------------------------------
 
