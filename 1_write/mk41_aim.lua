@@ -105,6 +105,18 @@ local function mpMeas(sx,sy) -- レーダー標的から船かたまりの重心
   return cx,cy,#cl
 end
 
+local function mpDir(ax,ay) -- 数3,4: 場所(高さ12m)への左右・上下（回転単位。toWorld の逆）
+  local N=input.getNumber
+  local a,b,g=N(28),N(29),N(30) local ca,cb,cg,sa,sb,sg=math.cos(a),math.cos(b),math.cos(g),math.sin(a),math.sin(b),math.sin(g)
+  local dx,dz,dy=ax-N(25),12-N(26),ay-N(27)
+  local p=dx*(cb*cg)+dz*(cb*sg)-dy*sb
+  local q=dx*(-ca*sg+sa*sb*cg)+dz*(ca*cg+sa*sb*sg)+dy*(sa*cb)
+  local r=dx*(sa*sg+ca*sb*cg)+dz*(-sa*cg+ca*sb*sg)+dy*(ca*cb)
+  local d=math.sqrt(dx*dx+dz*dz+dy*dy) if d<1e-6 then return 0,0 end
+  local z=q/d if z>1 then z=1 elseif z<-1 then z=-1 end
+  return math.atan(p,r)/(2*math.pi),math.asin(z)/(2*math.pi)
+end
+
 function onTick()
   local shipX,shipY=input.getNumber(31),input.getNumber(32)   -- 船が渡した場所（着くころに標的がいるはずの所）
   local aimX,aimY,own=shipX,shipY,true
@@ -119,6 +131,7 @@ function onTick()
       while #MP.buf>1 and MP.buf[1][1]<MPT/60-6.0 do table.remove(MP.buf,1) end
       mpFit()
     end
+    own=((MP.fit~=nil and MP.lk and MPT/60-MP.lm<=2.5) or (MPT/60-MP.lm<=0.5 and #MP.buf>=10))
     local f=MP.fit
     if f and MP.lk and MPT/60-MP.lm<=2.5 then
       local mx,my=input.getNumber(25),input.getNumber(27)
@@ -131,8 +144,10 @@ function onTick()
       aimX,aimY=ix,iy
     end
   else
-    MP.fly=false
+    MP.fly=false own=false
   end
+  local az3,el3=mpDir(aimX,aimY)
+  output.setNumber(3,az3) output.setNumber(4,el3)
   -- ▲ ここまで ---------------------------------------------------
 
   output.setNumber(1,aimX) output.setNumber(2,aimY)           -- いま向かう場所 X, Y
