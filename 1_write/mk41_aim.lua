@@ -87,7 +87,7 @@ local function mpMeas(sx,sy) -- 船かたまりの重心など（無い時 nil�
   if #pts==0 then return nil end
   local px,py=mpPred(sx,sy)
   local bi,bd=1,1e18
-  for i=1,#pts do local dx,dy=pts[i][1]-px,pts[i][2]-py local dd=dx*dx+dy*dy if dd<bd then bd,bi=dd,i end end
+  for i=1,#pts do local dx,dy=pts[i][1]-px,pts[i][3]-py local dd=dx*dx+dy*dy if dd<bd then bd,bi=dd,i end end
   local cl={pts[bi]} local used={[bi]=true} local grow=true
   while grow do grow=false
     for i=1,#pts do if not used[i] then
