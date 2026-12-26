@@ -1,7 +1,6 @@
--- Stormworks（ゲーム）の中のミサイル MK41 に入れる Lua。「いま向かう場所 X, Y」を毎ティック出す。
--- くわしくは 最初に読む.md。書くのは「▼ ここに書く」の間だけ。全体で 8192 バイトまで（日本語は1文字3バイト）
+-- MK41 aim Lua (Stormworks). Overall 8192 bytes max.
 
--- 弾から見た向きを、海の上の場所に直す（ゲームで確かめた式。変えなくてよい）
+-- 弾から見た向きを場所に直す（確かめた式）
 -- d = 距離, az = 左右, el = 上下（az, el の単位は回転。1 = 360度）。返す値は 東X, 高さ, 北Y
 function toWorld(d,az,el)
   local N,s,c=input.getNumber,math.sin,math.cos
@@ -13,14 +12,14 @@ function toWorld(d,az,el)
   return N(25)+p*right[1]+q*up[1]+r*nose[1], N(26)+p*right[2]+q*up[2]+r*nose[2], N(27)+p*right[3]+q*up[3]+r*nose[3]
 end
 
--- レーダーの標的 i（1〜8）の 距離, 左右, 上下。見えていなければ nil（変えなくてよい）
+-- 標的 i の 距離,左右,上下。なければ nil
 function target(i)
   if not input.getBool(i) then return nil end
   local N=input.getNumber if i<7 then return N(4*i-3),N(4*i-2),N(4*i-1) elseif i==7 then return N(4),N(8),N(12) end return N(16),N(20),N(24)
 end
 
 
--- ==== 追加：予測 ====
+-- prediction
 local MP={buf={},fit=nil,lk=false,fly=false,lm=-9,hgt=nil,foff=0,omS=0}
 local MPT=0
 local function mpReset() MP.buf={} MP.fit=nil MP.lk=false MP.lm=-9 MP.hgt=nil MP.foff=0 MP.omS=0 end
@@ -80,7 +79,7 @@ local function mpPred(sx,sy)
   if #MP.buf>0 and MPT/60-MP.lm<=2.5 then local s=MP.buf[#MP.buf] return s[2],s[3] end
   return sx,sy
 end
-local function mpMeas(sx,sy) -- 船かたまりの重心など（無い時 nil）
+local function mpMeas(sx,sy) -- cluster
   local pts={}
   for i=1,8 do local d,az,el=target(i)
     if d then local X,H,Y=toWorld(d,az,el) if H<40 then pts[#pts+1]={X,H,Y} end end end
@@ -111,7 +110,7 @@ local function mpMeas(sx,sy) -- 船かたまりの重心など（無い時 nil�
   return cx,cy,#cl,mh,fo
 end
 
-local function mpDir(ax,ay,hh) -- 数3,4: 方向（toWorldの逆）
+local function mpDir(ax,ay,hh) -- 数3,4 direction
   local N=input.getNumber
   local a,b,g=N(28),N(29),N(30) local ca,cb,cg,sa,sb,sg=math.cos(a),math.cos(b),math.cos(g),math.sin(a),math.sin(b),math.sin(g)
   local dx,dz,dy=ax-N(25),hh-N(26),ay-N(27)
@@ -124,10 +123,10 @@ local function mpDir(ax,ay,hh) -- 数3,4: 方向（toWorldの逆）
 end
 
 function onTick()
-  local shipX,shipY=input.getNumber(31),input.getNumber(32)   -- 船が渡した場所（着くころに標的がいるはずの所）
+  local shipX,shipY=input.getNumber(31),input.getNumber(32)   -- ship place
   local aimX,aimY,own=shipX,shipY,true
 
-  -- ▼ ここに書く -------------------------------------------------
+  -- ▼ write here
   MPT=MPT+1
   if input.getBool(9) then
     if not MP.fly then mpReset() MP.fly=true end
@@ -160,11 +159,15 @@ function onTick()
   else
     MP.fly=false own=false
   end
-  local hh=MP.hgt or 12 if hh<0.5 then hh=0.5 end
-  local az3,el3=mpDir(aimX,aimY,hh)
+  local hh=MP.hgt and (MP.hgt>20 and MP.hgt or 2) or 12 -- 海面から2m
+  local tx,ty=aimX,aimY -- 数3,4 は本当の狙いへ
+  -- 背の低い船の終末だけ: 数1,2 の狙いを35m手前へ置くとゲームの降下が早く進む。数4は少し低めに
+  if own and MP.hgt and MP.hgt<=8 then local mx,my,mz=input.getNumber(25),input.getNumber(27),input.getNumber(26) local dx,dy=tx-mx,ty-my local R=math.sqrt(dx*dx+dy*dy) local dh=mz-hh
+    if R>1 and R<=450 and dh>2 and dh<=13 then local ex=0.06*R if ex>12 then ex=12 end hh=hh-ex aimX,aimY=tx-dx/R*35,ty-dy/R*35 end end
+  local az3,el3=mpDir(tx,ty,hh)
   output.setNumber(3,az3) output.setNumber(4,el3)
-  -- ▲ ここまで ---------------------------------------------------
+  -- ▲ end
 
-  output.setNumber(1,aimX) output.setNumber(2,aimY)           -- いま向かう場所 X, Y
-  output.setBool(1,own)                                       -- オン = 作者のレーダー操舵にまかせてよい
+  output.setNumber(1,aimX) output.setNumber(2,aimY)           -- aim X, Y
+  output.setBool(1,own)                                       -- sharp rudder ok
 end
